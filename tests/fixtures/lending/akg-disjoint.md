@@ -2,9 +2,27 @@
 
 **Objective:** Two disjoint facts: loans by repayment account, and customers by home region.
 
-**Status:** draft · **Components:** 2
+**Status:** draft · **Logical components:** 2 · **Physical components:** 2
 
-## Datasets
+## Logical layer
+
+| Entity | ID | Role | Note |
+| --- | --- | --- | --- |
+| Loan identity | `loan_identity` | subject | — |
+| Account identity | `account_identity` | dimension | — |
+| Customer identity | `customer_identity` | subject | — |
+| Region identity | `region_identity` | dimension | — |
+
+### Entity links
+
+- **Loan identity → Account identity** (`loan_identity` → `account_identity`)
+  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
+  - Realized by: loan
+- **Customer identity → Region identity** (`customer_identity` → `region_identity`)
+  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
+  - Realized by: customer
+
+## Physical layer
 
 | Alias | Dataset | Source | Grain | Role |
 | --- | --- | --- | --- | --- |
@@ -18,8 +36,11 @@
 | Column | Description | Usage |
 | --- | --- | --- |
 | loan.loan_id | the id of the loan | output |
-| account.account_id | the id of the account | output |
+| loan.account_id | the account that repays the loan | join |
+| account.account_id | the id of the account | join, output |
 | customer.customer_id | the id of the customer | output |
+| customer.region_id | home region of the customer | join |
+| region.region_id | the id of the region | join |
 | region.region_name | the region name | output |
 
 ## Directed edges

@@ -2,434 +2,361 @@
   "status": "draft",
   "question": "List each loan with its repayment account, and separately list customers with their home region.",
   "objective": "Two disjoint facts: loans by repayment account, and customers by home region.",
-  "edge_fields": [
-    "edge",
-    "multiplicity",
-    "match_existence",
-    "reverse_multiplicity",
-    "reverse_match_existence",
-    "from_description",
-    "to_description",
-    "edge_id"
-  ],
-  "datasets": [
-    {
-      "node_id": "sqlite:lending.loan",
-      "qualified_name": "lending.main.loan",
-      "accessor": {
-        "kind": "sqlite",
-        "endpoint": "/srv/fixtures/lending.sqlite",
-        "properties": {
-          "host": "localhost",
-          "schema": "main",
-          "object": "loan"
+  "logical": {
+    "entities": [
+      {
+        "identity_id": "loan_identity",
+        "name": "Loan identity",
+        "usage": {
+          "role": "subject"
         }
       },
-      "grain": {
-        "components": [
+      {
+        "identity_id": "account_identity",
+        "name": "Account identity",
+        "usage": {
+          "role": "dimension"
+        }
+      },
+      {
+        "identity_id": "customer_identity",
+        "name": "Customer identity",
+        "usage": {
+          "role": "subject"
+        }
+      },
+      {
+        "identity_id": "region_identity",
+        "name": "Region identity",
+        "usage": {
+          "role": "dimension"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from_identity_id": "loan_identity",
+        "to_identity_id": "account_identity",
+        "multiplicities": [
+          "many:1"
+        ],
+        "match_existences": [
+          "always"
+        ],
+        "common_dataset_count": 1,
+        "stated": null,
+        "realizing_node_ids": [
+          "sqlite:lending.loan"
+        ]
+      },
+      {
+        "from_identity_id": "customer_identity",
+        "to_identity_id": "region_identity",
+        "multiplicities": [
+          "many:1"
+        ],
+        "match_existences": [
+          "always"
+        ],
+        "common_dataset_count": 1,
+        "stated": null,
+        "realizing_node_ids": [
+          "sqlite:lending.customer"
+        ]
+      }
+    ]
+  },
+  "physical": {
+    "datasets": [
+      {
+        "node_id": "sqlite:lending.loan",
+        "qualified_name": "lending.main.loan",
+        "accessor": {
+          "kind": "sqlite",
+          "endpoint": "/srv/fixtures/lending.sqlite",
+          "properties": {
+            "host": "localhost",
+            "schema": "main",
+            "object": "loan"
+          }
+        },
+        "grain": {
+          "components": [
+            {
+              "dataset_columns": [
+                "loan_id"
+              ],
+              "identity_id": "loan_identity",
+              "description": ""
+            }
+          ],
+          "description": ""
+        },
+        "columns": [
           {
+            "id": "C14",
+            "name": "loan_id",
+            "description": "the id of the loan",
+            "usage": {
+              "as": "output"
+            }
+          },
+          {
+            "id": "C12",
+            "name": "account_id",
+            "description": "the account that repays the loan",
+            "usage": {
+              "as": "join"
+            }
+          }
+        ],
+        "entity_definitions": [
+          {
+            "id": "D9",
+            "identity_id": "loan_identity",
             "dataset_columns": [
               "loan_id"
             ],
-            "identity_id": "loan_identity",
-            "description": ""
-          }
-        ],
-        "description": ""
-      },
-      "descriptor": {
-        "description": "Lending fixture loan dataset.",
-        "display_name": "loan",
-        "synonyms": [
-          "loans"
-        ],
-        "tags": []
-      },
-      "unknown_fields": [],
-      "columns": [
-        {
-          "id": "C14",
-          "name": "loan_id",
-          "description": "the id of the loan",
-          "value_description": "",
-          "synonyms": []
-        }
-      ],
-      "entity_definitions": [
-        {
-          "id": "D9",
-          "identity_id": "loan_identity",
-          "dataset_columns": [
-            "loan_id"
-          ],
-          "entity_universe": "unknown",
-          "unique": true,
-          "total": true,
-          "conforms": "unknown",
-          "entity_expression": [
-            "[loan_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
+            "entity_universe": "unknown",
+            "unique": true,
+            "total": true,
+            "conforms": "unknown"
           },
-          "description": "",
-          "effective_description": "the id of the loan",
-          "description_source": "column",
-          "unknown_fields": [
-            "conforms",
-            "entity_universe"
-          ]
-        },
-        {
-          "id": "D8",
-          "identity_id": "account_identity",
-          "dataset_columns": [
-            "account_id"
-          ],
-          "entity_universe": "partial",
-          "unique": false,
-          "total": true,
-          "conforms": true,
-          "entity_expression": [
-            "[account_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
-          },
-          "description": "",
-          "effective_description": "the account that repays the loan",
-          "description_source": "column",
-          "unknown_fields": []
-        }
-      ],
-      "usage": {
-        "role": "anchor",
-        "columns": {
-          "loan_id": {
-            "as": "output"
-          }
-        }
-      },
-      "edge_groups": [
-        {
-          "identity_id": "account_identity",
-          "entity_definitions": [
-            {
-              "id": "D8",
-              "dataset_columns": [
-                "account_id"
-              ],
-              "edges": [
-                [
-                  "sqlite:lending.loan[account_id] -> sqlite:lending.account[account_id]",
-                  "many:1",
-                  "always",
-                  "1:many",
-                  "optional",
-                  "the account that repays the loan",
-                  "the id of the account",
-                  "D1-D8"
-                ]
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "node_id": "sqlite:lending.account",
-      "qualified_name": "lending.main.account",
-      "accessor": {
-        "kind": "sqlite",
-        "endpoint": "/srv/fixtures/lending.sqlite",
-        "properties": {
-          "host": "localhost",
-          "schema": "main",
-          "object": "account"
-        }
-      },
-      "grain": {
-        "components": [
           {
+            "id": "D8",
+            "identity_id": "account_identity",
             "dataset_columns": [
               "account_id"
             ],
-            "identity_id": "account_identity",
-            "description": ""
+            "entity_universe": "partial",
+            "unique": false,
+            "total": true,
+            "conforms": true
           }
         ],
-        "description": ""
-      },
-      "descriptor": {
-        "description": "Lending fixture account dataset.",
-        "display_name": "account",
-        "synonyms": [
-          "accounts",
-          "deposit account"
-        ],
-        "tags": []
-      },
-      "unknown_fields": [],
-      "columns": [
-        {
-          "id": "C1",
-          "name": "account_id",
-          "description": "the id of the account",
-          "value_description": "",
-          "synonyms": [
-            "account id"
-          ]
+        "usage": {
+          "role": "anchor"
         }
-      ],
-      "entity_definitions": [
-        {
-          "id": "D1",
-          "identity_id": "account_identity",
-          "dataset_columns": [
-            "account_id"
-          ],
-          "entity_universe": "complete",
-          "unique": true,
-          "total": true,
-          "conforms": true,
-          "entity_expression": [
-            "[account_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
-          },
-          "description": "",
-          "effective_description": "the id of the account",
-          "description_source": "column",
-          "unknown_fields": []
+      },
+      {
+        "node_id": "sqlite:lending.account",
+        "qualified_name": "lending.main.account",
+        "accessor": {
+          "kind": "sqlite",
+          "endpoint": "/srv/fixtures/lending.sqlite",
+          "properties": {
+            "host": "localhost",
+            "schema": "main",
+            "object": "account"
+          }
         },
-        {
-          "id": "D2",
-          "identity_id": "region_identity",
-          "dataset_columns": [
-            "region_id"
+        "grain": {
+          "components": [
+            {
+              "dataset_columns": [
+                "account_id"
+              ],
+              "identity_id": "account_identity",
+              "description": ""
+            }
           ],
-          "entity_universe": "partial",
-          "unique": false,
-          "total": true,
-          "conforms": "unknown",
-          "entity_expression": [
-            "[region_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
-          },
-          "description": "",
-          "effective_description": "region of the opening branch",
-          "description_source": "column",
-          "unknown_fields": [
-            "conforms"
-          ]
-        }
-      ],
-      "usage": {
-        "columns": {
-          "account_id": {
-            "as": "output"
-          }
-        }
-      }
-    },
-    {
-      "node_id": "sqlite:lending.customer",
-      "qualified_name": "lending.main.customer",
-      "accessor": {
-        "kind": "sqlite",
-        "endpoint": "/srv/fixtures/lending.sqlite",
-        "properties": {
-          "host": "localhost",
-          "schema": "main",
-          "object": "customer"
-        }
-      },
-      "grain": {
-        "components": [
+          "description": ""
+        },
+        "columns": [
           {
+            "id": "C1",
+            "name": "account_id",
+            "description": "the id of the account",
+            "usage": {
+              "as": [
+                "join",
+                "output"
+              ]
+            }
+          }
+        ],
+        "entity_definitions": [
+          {
+            "id": "D1",
+            "identity_id": "account_identity",
+            "dataset_columns": [
+              "account_id"
+            ],
+            "entity_universe": "complete",
+            "unique": true,
+            "total": true,
+            "conforms": true
+          }
+        ]
+      },
+      {
+        "node_id": "sqlite:lending.customer",
+        "qualified_name": "lending.main.customer",
+        "accessor": {
+          "kind": "sqlite",
+          "endpoint": "/srv/fixtures/lending.sqlite",
+          "properties": {
+            "host": "localhost",
+            "schema": "main",
+            "object": "customer"
+          }
+        },
+        "grain": {
+          "components": [
+            {
+              "dataset_columns": [
+                "customer_id"
+              ],
+              "identity_id": "customer_identity",
+              "description": ""
+            }
+          ],
+          "description": ""
+        },
+        "columns": [
+          {
+            "id": "C9",
+            "name": "customer_id",
+            "description": "the id of the customer",
+            "usage": {
+              "as": "output"
+            }
+          },
+          {
+            "id": "C10",
+            "name": "region_id",
+            "description": "home region of the customer",
+            "usage": {
+              "as": "join"
+            }
+          }
+        ],
+        "entity_definitions": [
+          {
+            "id": "D6",
+            "identity_id": "customer_identity",
             "dataset_columns": [
               "customer_id"
             ],
-            "identity_id": "customer_identity",
-            "description": ""
-          }
-        ],
-        "description": ""
-      },
-      "descriptor": {
-        "description": "Lending fixture customer dataset.",
-        "display_name": "customer",
-        "synonyms": [
-          "client",
-          "clients"
-        ],
-        "tags": []
-      },
-      "unknown_fields": [],
-      "columns": [
-        {
-          "id": "C9",
-          "name": "customer_id",
-          "description": "the id of the customer",
-          "value_description": "",
-          "synonyms": [
-            "customer id"
-          ]
-        }
-      ],
-      "entity_definitions": [
-        {
-          "id": "D6",
-          "identity_id": "customer_identity",
-          "dataset_columns": [
-            "customer_id"
-          ],
-          "entity_universe": "complete",
-          "unique": true,
-          "total": true,
-          "conforms": true,
-          "entity_expression": [
-            "[customer_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
+            "entity_universe": "complete",
+            "unique": true,
+            "total": true,
+            "conforms": true
           },
-          "description": "",
-          "effective_description": "the id of the customer",
-          "description_source": "column",
-          "unknown_fields": []
-        },
-        {
-          "id": "D7",
-          "identity_id": "region_identity",
-          "dataset_columns": [
-            "region_id"
-          ],
-          "entity_universe": "partial",
-          "unique": false,
-          "total": true,
-          "conforms": true,
-          "entity_expression": [
-            "[region_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
-          },
-          "description": "",
-          "effective_description": "home region of the customer",
-          "description_source": "column",
-          "unknown_fields": []
-        }
-      ],
-      "usage": {
-        "role": "anchor",
-        "columns": {
-          "customer_id": {
-            "as": "output"
-          }
-        }
-      },
-      "edge_groups": [
-        {
-          "identity_id": "region_identity",
-          "entity_definitions": [
-            {
-              "id": "D7",
-              "dataset_columns": [
-                "region_id"
-              ],
-              "edges": [
-                [
-                  "sqlite:lending.customer[region_id] -> sqlite:lending.region[region_id]",
-                  "many:1",
-                  "always",
-                  "1:many",
-                  "optional",
-                  "home region of the customer",
-                  "the id of the region",
-                  "D7-D10"
-                ]
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "node_id": "sqlite:lending.region",
-      "qualified_name": "lending.main.region",
-      "accessor": {
-        "kind": "sqlite",
-        "endpoint": "/srv/fixtures/lending.sqlite",
-        "properties": {
-          "host": "localhost",
-          "schema": "main",
-          "object": "region"
-        }
-      },
-      "grain": {
-        "components": [
           {
+            "id": "D7",
+            "identity_id": "region_identity",
             "dataset_columns": [
               "region_id"
             ],
-            "identity_id": "region_identity",
-            "description": ""
+            "entity_universe": "partial",
+            "unique": false,
+            "total": true,
+            "conforms": true
           }
         ],
-        "description": ""
-      },
-      "descriptor": {
-        "description": "Lending fixture region dataset.",
-        "display_name": "region",
-        "synonyms": [
-          "regions"
-        ],
-        "tags": []
-      },
-      "unknown_fields": [],
-      "columns": [
-        {
-          "id": "C17",
-          "name": "region_name",
-          "description": "the region name",
-          "value_description": "",
-          "synonyms": []
+        "usage": {
+          "role": "anchor"
         }
-      ],
-      "entity_definitions": [
-        {
-          "id": "D10",
-          "identity_id": "region_identity",
-          "dataset_columns": [
-            "region_id"
+      },
+      {
+        "node_id": "sqlite:lending.region",
+        "qualified_name": "lending.main.region",
+        "accessor": {
+          "kind": "sqlite",
+          "endpoint": "/srv/fixtures/lending.sqlite",
+          "properties": {
+            "host": "localhost",
+            "schema": "main",
+            "object": "region"
+          }
+        },
+        "grain": {
+          "components": [
+            {
+              "dataset_columns": [
+                "region_id"
+              ],
+              "identity_id": "region_identity",
+              "description": ""
+            }
           ],
-          "entity_universe": "complete",
-          "unique": true,
-          "total": true,
-          "conforms": true,
-          "entity_expression": [
-            "[region_id]"
-          ],
-          "entity_metadata": {
-            "expression_context": "SQLite column reference"
+          "description": ""
+        },
+        "columns": [
+          {
+            "id": "C16",
+            "name": "region_id",
+            "description": "the id of the region",
+            "usage": {
+              "as": "join"
+            }
           },
-          "description": "",
-          "effective_description": "the id of the region",
-          "description_source": "column",
-          "unknown_fields": []
-        }
-      ],
-      "usage": {
-        "columns": {
-          "region_name": {
-            "as": "output"
+          {
+            "id": "C17",
+            "name": "region_name",
+            "description": "the region name",
+            "usage": {
+              "as": "output"
+            }
           }
-        }
+        ],
+        "entity_definitions": [
+          {
+            "id": "D10",
+            "identity_id": "region_identity",
+            "dataset_columns": [
+              "region_id"
+            ],
+            "entity_universe": "complete",
+            "unique": true,
+            "total": true,
+            "conforms": true
+          }
+        ]
       }
-    }
-  ]
+    ],
+    "edges": [
+      {
+        "edge_id": "D1-D8",
+        "identity_id": "account_identity",
+        "from_node_id": "sqlite:lending.loan",
+        "from_definition_id": "D8",
+        "from_columns": [
+          "account_id"
+        ],
+        "to_node_id": "sqlite:lending.account",
+        "to_definition_id": "D1",
+        "to_columns": [
+          "account_id"
+        ],
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_multiplicity": "1:many",
+        "reverse_match_existence": "optional",
+        "from_description": "the account that repays the loan",
+        "to_description": "the id of the account"
+      },
+      {
+        "edge_id": "D7-D10",
+        "identity_id": "region_identity",
+        "from_node_id": "sqlite:lending.customer",
+        "from_definition_id": "D7",
+        "from_columns": [
+          "region_id"
+        ],
+        "to_node_id": "sqlite:lending.region",
+        "to_definition_id": "D10",
+        "to_columns": [
+          "region_id"
+        ],
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_multiplicity": "1:many",
+        "reverse_match_existence": "optional",
+        "from_description": "home region of the customer",
+        "to_description": "the id of the region"
+      }
+    ]
+  }
 }

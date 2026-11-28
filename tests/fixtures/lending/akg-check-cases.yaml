@@ -1,9 +1,4 @@
-# Lending AKG check cases: one rule per case.
-# Each case changes a valid fixture at a key path (a list of keys and list indexes): delete a
-# value, set a value, or rename a map key. `final: true` checks with the finalize rules, and an
-# optional `location` is the path the finding must name.
-# In akg-single.json, datasets are loan (0), account (1), and region (2); loan's directed edge to
-# account is edge_groups[0].entity_definitions[0].edges[0], its positions named by edge_fields.
+# Lending two-layer AKG check cases (Schema v1): one rule per case.
 cases:
 - case: missing question
   base: akg-single.json
@@ -14,79 +9,84 @@ cases:
   base: akg-single.json
   expected: missing
   severity: error
-  location: $.datasets[0].accessor.kind
-  delete: [datasets, 0, accessor, kind]
+  location: $.physical.datasets[0].accessor.kind
+  delete: [physical, datasets, 0, accessor, kind]
 - case: dataset accessor without its endpoint
   base: akg-single.json
   expected: missing
   severity: error
-  location: $.datasets[0].accessor.endpoint
-  delete: [datasets, 0, accessor, endpoint]
+  location: $.physical.datasets[0].accessor.endpoint
+  delete: [physical, datasets, 0, accessor, endpoint]
 - case: datasets written as a map
   base: akg-single.json
   expected: list_type
   severity: error
   set:
-    path: [datasets]
+    path: [physical, datasets]
     value: {}
-- case: edge_fields not ending with edge_id
+- case: realizing_node_ids is required on logical links
   base: akg-single.json
-  expected: edge_fields
+  expected: missing
+  severity: error
+  delete: [logical, links, 0, realizing_node_ids]
+- case: empty column usage roles list is rejected
+  base: akg-single.json
+  expected: value_error
   severity: error
   set:
-    path: [edge_fields, 7]
-    value: annotation
-- case: an edge array shorter than edge_fields
+    path: [physical, datasets, 2, columns, 1, usage, as]
+    value: []
+- case: invalid edge keep enum is rejected
   base: akg-single.json
-  expected: edge_length
+  expected: literal_error
   severity: error
   set:
-    path: [datasets, 0, edge_groups, 0, entity_definitions, 0, edges, 0]
-    value: ["sqlite:lending.loan[account_id] -> sqlite:lending.account[account_id]", "many:1"]
-- case: an edge that does not start at its entity definition
-  base: akg-single.json
-  expected: edge_start
-  severity: error
-  set:
-    path: [datasets, 0, edge_groups, 0, entity_definitions, 0, dataset_columns]
-    value: [loan_id]
+    path: [physical, edges, 0, usage, keep]
+    value: sqlite:lending.region
 - case: edge ID is not the canonical ID of its entity definitions
   base: akg-single.json
   expected: edge_key
   severity: error
   set:
-    path: [datasets, 1, edge_groups, 0, entity_definitions, 0, edges, 0, 7]
+    path: [physical, edges, 1, edge_id]
     value: "D10-D2"
-- case: usage keyed by an edge the entity definition does not hold
+- case: to_definition_id does not match other endpoint of edge_id
   base: akg-single.json
-  expected: usage_key
+  expected: edge_key
   severity: error
   set:
-    path: [datasets, 0, edge_groups, 0, entity_definitions, 0, usage]
-    value: {"D2-D10": {"note": "x"}}
-- case: keep names neither end of the directed edge
-  base: akg-single.json
-  expected: not_an_endpoint
-  severity: error
-  set:
-    path: [datasets, 0, edge_groups, 0, entity_definitions, 0, usage, "D1-D8", keep]
-    value: [sqlite:lending.region]
+    path: [physical, edges, 0, to_definition_id]
+    value: "D8"
 - case: dangling end in a draft
   base: akg-disjoint.json
   expected: dangling_reference
   severity: warning
-  delete: [datasets, 3]
+  delete: [physical, datasets, 3]
 - case: dangling end at finalize
   base: akg-disjoint.json
   expected: dangling_reference
   severity: error
   final: true
-  delete: [datasets, 3]
-- case: usage column not listed
+  delete: [physical, datasets, 3]
+- case: logical link references absent logical entity
+  base: akg-single.json
+  expected: dangling_reference
+  severity: warning
+  set:
+    path: [logical, links, 0, from_identity_id]
+    value: missing_identity
+- case: logical link realizing dataset missing entity definition
+  base: akg-single.json
+  expected: unaligned_realization
+  severity: warning
+  set:
+    path: [logical, links, 0, realizing_node_ids]
+    value: [sqlite:lending.region]
+- case: edge column not listed on dataset
   base: akg-single.json
   expected: unlisted_column
   severity: warning
-  delete: [datasets, 0, columns, 0]
+  delete: [physical, datasets, 0, columns, 1]
 - case: gap names an absent dataset
   base: akg-single.json
   expected: dangling_reference
@@ -94,17 +94,31 @@ cases:
   set:
     path: [gaps, region-match, datasets]
     value: [sqlite:lending.branch]
+- case: gap names an absent column
+  base: akg-single.json
+  expected: unlisted_column
+  severity: warning
+  set:
+    path: [gaps, region-match, columns]
+    value: [{node_id: sqlite:lending.account, column: nonexistent}]
 - case: gap names an absent directed edge
   base: akg-single.json
   expected: dangling_reference
   severity: warning
   set:
     path: [gaps, region-match, edges]
-    value: [{definition_id: D10, edge_id: "D2-D10"}]
+    value: [{from_definition_id: D10, edge_id: "D2-D10"}]
+- case: gap logical_links references absent entity
+  base: akg-single.json
+  expected: dangling_reference
+  severity: warning
+  set:
+    path: [gaps, region-match, logical_links]
+    value: [{from_identity_id: loan_identity, to_identity_id: missing_identity}]
 - case: unknown key
   base: akg-single.json
   expected: unknown_key
   severity: info
   set:
-    path: [datasets, 0, row_count]
+    path: [physical, datasets, 0, row_count]
     value: 10

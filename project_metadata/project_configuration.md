@@ -22,6 +22,7 @@
 | ID | Clause |
 | --- | --- |
 | 3.2 | Graph artifacts are published only outside this repository. A consumer that needs history versions the artifacts it publishes. |
+| 3.3 | Local user-scoped deployment installs the package via `uv tool install` (or `--editable` in development) so its CLIs run on `PATH` from an isolated tool environment across any workspace, paired with installing `skills/query-graph-api` at user scope (`~/.agents/skills/query-graph-api`). |
 
 ## Development
 

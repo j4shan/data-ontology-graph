@@ -1,25 +1,78 @@
+"""CLI and Unix-socket client for the local Data Ontology Graph service.
+
+Standard library only (plus ``data_ontology_graph.home``) so CLI startup stays fast.
+Supports long Unix socket paths via ``chdir`` + basename connect, optional on-demand
+``launchd`` auto-start, unwrapped ``result``/``error`` output with meaningful exit codes,
+and MemEx-style stashing of oversized responses to temporary JSON files.
+"""
+
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import plistlib
 import socket
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
-from data_ontology_graph.home import default_socket
+from data_ontology_graph.home import default_plist, default_socket
+
+DEFAULT_STASH_THRESHOLD = 16_384
+DEFAULT_AUTO_START_WAIT = 30.0
+_SUMMARY_SCALAR_KEYS = (
+    "snapshot",
+    "query",
+    "normalized_query",
+    "node_id",
+    "identity_id",
+    "name",
+    "source_identity_id",
+    "target_identity_id",
+    "edge_id",
+    "view",
+    "detail",
+    "limit",
+    "dataset_threshold",
+    "fan_out_threshold",
+    "dataset_count",
+    "primary_definition_count",
+    "fan_out_count",
+    "logical_entity_count",
+    "link_count",
+    "total",
+    "total_is_lower_bound",
+    "tie_group_count",
+    "leg_counts",
+    "truncated",
+    "next_cursor",
+)
+_SUMMARY_BLOCK_KEYS = ("filter_report", "relaxations")
 
 
 def call(socket_path: Path, method: str, params: dict[str, Any], request_id: object = 1) -> Any:
+    """Send one JSON-RPC 2.0 request over a Unix-domain socket and return the parsed envelope."""
+    resolved = Path(socket_path).expanduser().resolve()
     request = {
         "jsonrpc": "2.0",
         "id": request_id,
         "method": method,
         "params": params,
     }
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.connect(str(socket_path))
-        connection.sendall(json.dumps(request, separators=(",", ":")).encode("utf-8") + b"\n")
-        response = _receive_line(connection)
+    encoded = json.dumps(request, separators=(",", ":")).encode("utf-8") + b"\n"
+    previous_cwd = os.getcwd()
+    os.chdir(resolved.parent)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(resolved.name)
+            connection.sendall(encoded)
+            response = _receive_line(connection)
+    finally:
+        os.chdir(previous_cwd)
     return json.loads(response)
 
 
@@ -29,25 +82,237 @@ def _receive_line(connection: socket.socket) -> bytes:
         chunk = connection.recv(64 * 1024)
         if not chunk:
             raise ConnectionError("graph service closed before returning a response")
+        newline = chunk.find(b"\n")
+        if newline != -1:
+            chunks.append(chunk[:newline])
+            return b"".join(chunks)
         chunks.append(chunk)
-        combined = b"".join(chunks)
-        if b"\n" in combined:
-            return combined.split(b"\n", 1)[0]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Call the local ontology graph service")
-    parser.add_argument("--socket", type=Path, default=None,
-                        help="service socket (default: $DOG_SOCKET or the service home's)")
-    parser.add_argument("method")
-    parser.add_argument("--params", default="{}", help="JSON object of method parameters")
-    args = parser.parse_args()
-    params = json.loads(args.params)
-    if not isinstance(params, dict):
-        parser.error("--params must decode to a JSON object")
-    response = call(args.socket or default_socket(), args.method, params)
-    print(json.dumps(response, indent=2, sort_keys=True))
+def normalize_method(method: str) -> str:
+    stripped = method.strip()
+    if not stripped:
+        raise ValueError("method must be a nonempty string")
+    return stripped if stripped.startswith("graph.") else f"graph.{stripped}"
+
+
+def summarize_result(method: str, result: Any) -> dict[str, Any]:
+    """Build a compact control summary for a stashed graph API response."""
+    if not isinstance(result, dict):
+        return {"type": type(result).__name__}
+    summary: dict[str, Any] = {}
+    for key in _SUMMARY_SCALAR_KEYS:
+        if key in result:
+            summary[key] = result[key]
+    for key in _SUMMARY_BLOCK_KEYS:
+        if key in result:
+            summary[key] = result[key]
+    if "groups" in result and isinstance(result["groups"], list):
+        summary["groups"] = [
+            {
+                "kind": group.get("kind"),
+                "subject_count": len(group.get("subject_rows") or ()),
+                "match_count": len(group.get("match_rows") or ()),
+                "truncated": group.get("truncated"),
+            }
+            for group in result["groups"]
+            if isinstance(group, dict)
+        ]
+    if "results" in result and isinstance(result["results"], list):
+        summary["returned_results"] = len(result["results"])
+    if "links" in result and isinstance(result["links"], list):
+        summary["returned_links"] = len(result["links"])
+    if "datasets" in result:
+        datasets = result["datasets"]
+        if isinstance(datasets, dict) and "rows" in datasets:
+            summary["returned_datasets"] = len(datasets["rows"])
+        elif isinstance(datasets, list):
+            summary["returned_datasets"] = len(datasets)
+    summary["top_level_keys"] = list(result.keys())
+    return summary
+
+
+def stash_payload(method: str, response: dict[str, Any], stash_dir: Path) -> Path:
+    """Write the exact unwrapped response JSON to an owner-only temporary file."""
+    stash_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        stash_dir.chmod(0o700)
+    except OSError:
+        pass
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    short_method = method.removeprefix("graph.").replace("/", "_")
+    prefix = f"{stamp}-{short_method}-"
+    fd, raw_path = tempfile.mkstemp(prefix=prefix, suffix=".json", dir=str(stash_dir))
+    path = Path(raw_path)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(response, indent=2, ensure_ascii=False) + "\n")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _try_auto_start(socket_path: Path, wait_seconds: float) -> bool:
+    """Start the user-owned launchd job when the default service-home plist is configured."""
+    plist = default_plist()
+    if not plist.exists():
+        return False
+    try:
+        payload = plistlib.loads(plist.read_bytes())
+        label = payload["Label"]
+        arguments = payload["ProgramArguments"]
+        configured_socket = Path(arguments[arguments.index("--socket") + 1]).expanduser().resolve()
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        return False
+    if configured_socket != socket_path.expanduser().resolve():
+        return False
+    domain = f"gui/{os.getuid()}"
+    service_target = f"{domain}/{label}"
+    try:
+        probe_job = subprocess.run(
+            ["launchctl", "print", service_target],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if probe_job.returncode == 0:
+            subprocess.run(["launchctl", "kickstart", service_target], check=True, capture_output=True, text=True)
+        else:
+            subprocess.run(["launchctl", "bootstrap", domain, str(plist.resolve())], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        try:
+            answer = call(socket_path, "graph.snapshot_info", {})
+            if "result" in answer:
+                return True
+        except (OSError, ValueError):
+            time.sleep(0.2)
+    return False
+
+
+def _parse_params(positional: str | None, flag: str | None) -> dict[str, Any]:
+    if positional is not None and flag is not None:
+        raise ValueError("supply parameters either positionally or via --params, not both")
+    raw = positional if positional is not None else (flag if flag is not None else "{}")
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("params must decode to a JSON object")
+    return parsed
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Call the local Data Ontology Graph service")
+    parser.add_argument("method", help="Graph RPC method name (`graph.` prefix is optional)")
+    parser.add_argument("params_positional", nargs="?", default=None, help="JSON object of method parameters")
+    parser.add_argument("--params", dest="params_flag", default=None, help="JSON object of method parameters")
+    parser.add_argument(
+        "--socket",
+        type=Path,
+        default=None,
+        help="Service socket (default: $DOG_SOCKET or ~/.data-ontology-graph/graph.sock)",
+    )
+    parser.add_argument(
+        "--inline",
+        action="store_true",
+        help="Always print the full JSON response inline without stashing",
+    )
+    parser.add_argument(
+        "--stash-threshold",
+        type=int,
+        default=DEFAULT_STASH_THRESHOLD,
+        help=f"Stash responses larger than this many bytes (0 disables; default {DEFAULT_STASH_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--stash-dir",
+        type=Path,
+        default=None,
+        help="Directory for stashed large responses (default: $TMPDIR/dog-responses)",
+    )
+    auto_group = parser.add_mutually_exclusive_group()
+    auto_group.add_argument(
+        "--auto-start",
+        dest="auto_start",
+        action="store_true",
+        default=None,
+        help="Start the local launchd daemon automatically if the socket is not listening",
+    )
+    auto_group.add_argument(
+        "--no-auto-start",
+        dest="auto_start",
+        action="store_false",
+        help="Do not attempt to start the local launchd daemon on connection failure",
+    )
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=DEFAULT_AUTO_START_WAIT,
+        help="Seconds to wait for auto-start readiness",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    try:
+        method = normalize_method(args.method)
+        params = _parse_params(args.params_positional, args.params_flag)
+        if args.stash_threshold < 0:
+            raise ValueError("--stash-threshold must be non-negative")
+    except (ValueError, json.JSONDecodeError) as error:
+        print(json.dumps({"error": {"message": str(error)}}, ensure_ascii=False))
+        return 2
+
+    explicit_socket = args.socket is not None or bool(os.environ.get("DOG_SOCKET"))
+    socket_path = (args.socket or default_socket()).expanduser().resolve()
+    should_auto_start = (not explicit_socket) if args.auto_start is None else args.auto_start
+
+    try:
+        envelope = call(socket_path, method, params)
+    except (FileNotFoundError, ConnectionRefusedError) as error:
+        if should_auto_start and _try_auto_start(socket_path, args.wait):
+            try:
+                envelope = call(socket_path, method, params)
+            except (OSError, ValueError) as retry_error:
+                print(json.dumps({"error": {"message": str(retry_error)}}, ensure_ascii=False))
+                return 1
+        else:
+            print(json.dumps({"error": {"message": str(error)}}, ensure_ascii=False))
+            return 1
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": {"message": str(error)}}, ensure_ascii=False))
+        return 1
+
+    response = {key: envelope[key] for key in ("result", "error") if key in envelope}
+    if "error" in response:
+        print(json.dumps(response, indent=2, ensure_ascii=False))
+        return 1
+
+    rendered = json.dumps(response, indent=2, ensure_ascii=False)
+    encoded_bytes = len(rendered.encode("utf-8"))
+    if not args.inline and args.stash_threshold > 0 and encoded_bytes > args.stash_threshold:
+        stash_dir = args.stash_dir or (Path(tempfile.gettempdir()) / "dog-responses")
+        stashed_path = stash_payload(method, response, stash_dir)
+        pointer = {
+            "stashed": True,
+            "path": str(stashed_path),
+            "bytes": encoded_bytes,
+            "method": method,
+            "summary": summarize_result(method, response.get("result")),
+        }
+        print(json.dumps(pointer, indent=2, ensure_ascii=False))
+        return 0
+
+    print(rendered)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

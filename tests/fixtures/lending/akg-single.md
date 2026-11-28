@@ -2,26 +2,43 @@
 
 **Objective:** Count loans by the opening region of their repayment account, keeping accounts without loans.
 
-**Status:** draft · **Components:** 1
+**Status:** draft · **Logical components:** 1 · **Physical components:** 1
 
-## Datasets
+## Logical layer
+
+| Entity | ID | Role | Note |
+| --- | --- | --- | --- |
+| Loan identity | `loan_identity` | subject | Primary entity counted per region. |
+| Account identity | `account_identity` | bridge | Repayment account connecting loans to opening-branch region; accounts without loans are preserved. |
+| Region identity | `region_identity` | dimension | Grouping dimension for opening branch region. |
+
+### Entity links
+
+- **Loan identity → Account identity** (`loan_identity` → `account_identity`)
+  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
+  - Realized by: loan
+- **Account identity → Region identity** (`account_identity` → `region_identity`)
+  - Derived: multiplicity [many:1], match existence [unknown] across 1 common dataset(s)
+  - Realized by: account
+
+## Physical layer
 
 | Alias | Dataset | Source | Grain | Role |
 | --- | --- | --- | --- | --- |
 | loan | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
 | account | `lending.main.account` | sqlite `/srv/fixtures/lending.sqlite` | account_id | bridge |
-| region | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | grouping |
+| region | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | dimension |
 
 ### Columns
 
 | Column | Description | Usage |
 | --- | --- | --- |
 | loan.loan_id | the id of the loan | count |
-| loan.account_id | the account that repays the loan | — |
-| account.account_id | the id of the account | — |
-| account.region_id | region of the opening branch | — |
-| region.region_id | the id of the region | — |
-| region.region_name | the region name | group |
+| loan.account_id | the account that repays the loan | join |
+| account.account_id | the id of the account | join |
+| account.region_id | region of the opening branch | join |
+| region.region_id | the id of the region | join |
+| region.region_name | the region name | group, output |
 
 ## Directed edges
 
@@ -39,4 +56,4 @@
 
 ## Data gaps
 
-- **region-match:** Whether every account matches a region is unknown, so accounts may drop out of the grouping. Involves: account, region.
+- **region-match:** [metadata_unknown] Whether every account matches a region is unknown, so accounts may drop out of the grouping. Involves: datasets account, region; columns account.region_id.

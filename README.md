@@ -36,6 +36,22 @@ uv sync --extra dev
 runtime dependencies, and it removes anything in the venv that is not in the
 lockfile. `--extra dev` also installs `pytest`; without it, tests will not run.
 
+For a user-scoped installation, run this from the repository root:
+
+```bash
+uv tool install .
+mkdir -p ~/.agents/skills
+ln -s "$(pwd)/skills/query-graph-api" ~/.agents/skills/query-graph-api
+```
+
+Use `uv tool install --editable .` while developing the installed tool, or copy
+`skills/query-graph-api` into `~/.agents/skills/` instead of symlinking it. The
+isolated tool installation puts five commands on your `PATH`:
+`data-ontology-graph-publish`, `data-ontology-graph-launchd`,
+`data-ontology-graph-server`, `data-ontology-graph-client`, and
+`data-ontology-graph-akg`. The user-scoped skill uses that same client and needs
+no bundled scripts.
+
 ## YAML intermediary
 
 The initial target build path reads a finalized YAML directory through its sibling
@@ -151,9 +167,10 @@ are derived from membership when requested, not stored. Publication replaces the
 atomically; it warns about any file in the replaced directory that is not an artifact file, which
 the replacement removes. Reload the service after publishing.
 
-The service runs only on demand. Nothing starts it at login, because the job's property list sits
-in the service home rather than in `~/Library/LaunchAgents`. Start and stop it as needed; while it
-is started, `launchd` restarts it after an unexpected failure, and logging out stops it:
+The service runs on demand. The job's property list sits in the service home,
+outside `~/Library/LaunchAgents`, so it does not start at login. Start and stop
+it as needed; while started, `launchd` restarts it after an unexpected failure,
+and logging out stops it:
 
 ```console
 data-ontology-graph-launchd start     # waits until the service answers
@@ -162,66 +179,103 @@ data-ontology-graph-launchd reload    # after publishing a new artifact
 data-ontology-graph-launchd stop
 ```
 
-Every command finds the socket by itself: an explicit `--socket`, then `$DOG_SOCKET`, then the
-service home's. Call the same JSON-RPC request/response interface used by production. Every call
-carries a request ID; fire-and-forget notifications are not supported:
+`setup` and `reload` validate the published artifact. `start` boots the job
+without loading the snapshot in the CLI process, then waits for the service to
+answer. After a software upgrade, republish from the YAML intermediary so the
+service loads a current artifact. For development,
+`data-ontology-graph-server` runs the service in the foreground.
+
+The graph API has `api_version: "1"` and exactly eight read-only, sessionless
+JSON-RPC 2.0 methods over the local Unix-domain socket:
+
+| Method | Use |
+| --- | --- |
+| `graph.snapshot_info` | Read the API and snapshot versions and graph counts. |
+| `graph.search` | Search logical entities, datasets, definitions, relationships, and columns. |
+| `graph.get_entity_links` | Inspect links around a logical entity, including stated relationships. |
+| `graph.find_paths` | Find ranked logical-entity paths or participant subgraphs. |
+| `graph.get_entity_definitions` | Find datasets that realize a logical entity and optional co-occurring entities. |
+| `graph.get_dataset` | Read a dataset's metadata, columns, and entity definitions. |
+| `graph.get_dataset_edges` | Inspect a dataset's outgoing directed relationships. |
+| `graph.get_relationship` | Read one relationship between entity definitions and its directional claims. |
+
+Explore logical entities with `search`, `get_entity_links`, and `find_paths`;
+then resolve them to datasets with `get_entity_definitions`, `get_dataset`,
+`get_dataset_edges`, and `get_relationship`. Dataset co-occurrence suggests a
+possible bridge but does not establish row-level co-occurrence or business
+meaning. The service does not generate or validate SQL. Every response carries
+the snapshot's `api_version` and `version` (directly on `graph.snapshot_info`
+and under `snapshot` on all other methods); compare `version` before reusing
+snapshot-local IDs. Continuation cursors on paginated methods also bind to the
+snapshot content. See the [graph API reference](skills/query-graph-api/references/graph-api.md)
+for parameters, response shapes, and pagination.
+
+`data-ontology-graph-client` sends one request with an ID and prints only its
+`{"result": ...}` or `{"error": ...}` body. Use a method with or without the
+`graph.` prefix, and pass a JSON object positionally or with `--params`:
 
 ```bash
+data-ontology-graph-client snapshot_info
 data-ontology-graph-client graph.search --params '{"query":"customer"}'
+data-ontology-graph-client get_entity_links '{"identity_id":"customer_identity"}'
 ```
 
-The service supports snapshot information, lexical search, entity-definition discovery and dataset lookup,
-relationship detail, a dataset's directed edges, breadth-first subgraph expansion, ranked shortest paths,
-an approximate connecting subgraph for two to sixteen datasets, and the cross-entity
-relationships at a logical entity with ranked stated paths between two logical entities. It does
-not generate or validate SQL. For development, `data-ontology-graph-server` runs the service in
-the foreground with the same defaults.
-Membership-backed indexes serve these methods without constructing all pairs at startup. The
-graph API is version `5`. `graph.get_entity_definitions` discovers datasets containing a primary logical entity. An optional `entity_universe` filters
-the primary definitions; up to four distinct `target_identity_ids` can require additional
-entities on every selected dataset. The result reports exact matching dataset and primary
-definition counts. With `view: "auto"`, more than `dataset_threshold` matching datasets
-(default 200) produces an aggregated top-20 histogram of other logical entities; otherwise
-detail pages list whole datasets and their selected definitions. Use `next_cursor: null` to
-recognize the end of detail, even if `truncated` remains true. Dataset-level co-occurrence
-identifies candidate bridges, not row-level value co-occurrence or business meaning.
-`graph.get_edges` returns a detailed view or, when more than 200
-distinct other datasets are connected, an aggregated view by default. Its `view` parameter can
-request either view explicitly. An aggregated result reports exact fan-out and a top-20 histogram
-of logical entities on connected datasets; it contains no relationship edges. Use
-`target_identity_ids` to retain connected datasets containing every selected entity, then request
-the detailed view and follow `next_cursor` until it is null. Keep the same source filters while
-refining targets: `identity_id` and `from_dataset_columns` choose how the seed connects, whereas
-`target_identity_ids` choose which connected datasets remain. Other navigation methods retain
-their contracts and can still produce tenant shortcuts. The YAML schema is unchanged.
-Every API response carries a `snapshot` with the graph API `api_version` and snapshot `version`,
-including `graph.get_dataset` and `graph.get_relationship`. The version records the UTC build
-time. Callers holding snapshot-local IDs can detect a different snapshot by its `version`;
-the service does not detect IDs from another snapshot. Detailed `get_edges` and
-`get_entity_definitions` cursors also bind to the snapshot content.
-After a software upgrade, republish from the YAML intermediary with
-`data-ontology-graph-publish` so the service loads a current artifact.
+The client uses `--socket PATH` when supplied, otherwise `$DOG_SOCKET`, then
+`$DOG_HOME/graph.sock` (or `~/.data-ontology-graph/graph.sock`). On the default
+service-home socket it can start the configured `launchd` job on demand; use
+`--no-auto-start` to disable this or `--auto-start` to enable it explicitly.
+The client starts without importing the graph builder or server. It exits with
+`0` for a result, `1` for a service or transport error, and `2` for invalid
+local arguments.
+
+Responses larger than 16 KB are stashed automatically in owner-only temporary
+JSON files. The client prints a compact pointer with the file path, size,
+method, and a summary of useful counts and pagination fields. Read the summary
+first, then select the needed data from the file. Set `--stash-threshold BYTES`
+to change the limit (`0` disables stashing), or use `--inline` to print the full
+response for a particular call.
 
 ## AKG contract and the query-graph-api skill
 
-An abstract knowledge graph (AKG) selects graph datasets and directed edges for one analytical objective. It has no format version; its schema follows the graph API version. It stores datasets as response-shaped records in a list. Each selected directed edge remains an API array inside the start dataset's `edge_groups`; its position names appear in the document's `edge_fields`. Agent reasoning lives in dataset `usage`, entity-definition `usage` keyed by `edge_id`, comparisons, and gaps. Disconnected components are valid when the objective asks for separate facts or the graph lacks a connection.
+An abstract knowledge graph (AKG) describes a resolved analytical objective in
+one JSON document. Its required `logical` layer contains `entities` and directed
+`links` between business terms; each link uses `realizing_node_ids` to name the
+selected datasets that realize it. Its required `physical` layer contains
+selected `datasets` and a flat list of named, directed `edges` between their
+entity definitions. The document also requires the original `question` and a
+`status` of `draft` or `final`. Optional fields include `objective`,
+`graph.snapshot`, `comparisons`, and `gaps`. The AKG has no separate format
+version; its schema follows the graph API version. Disconnected components are
+valid when the objective calls for separate facts or the catalog has no
+connecting data.
 
-The [query-graph-api skill](skills/query-graph-api/SKILL.md) documents best practices and bundles the [complete graph API reference](skills/query-graph-api/references/graph-api.md), [format guide](skills/query-graph-api/references/akg-format.md), and a [schema copy](skills/query-graph-api/references/akg.schema.json) identical to the public [AKG schema](resources/schema/akg.schema.json). Its `query.py` proxy prints each service result or error and keeps two files for one question: a JSON question file with logical entity names and a Markdown traversal file. For the context path `question.json`, these are `question.json` and `question.traversals.md`. The traversal file records requests and responses for directed-edge, subgraph, path, and connecting-subgraph calls, including service errors. The agent uses these files and the format guide to write the AKG at the caller's output path, or at `$GRAPH_WORK/akg.json`, with `status` set to `draft`.
+Each selected physical column carries inline `usage`: `filter` denotes a
+dataset-scope restriction, while `flag` marks a criterion without filtering
+rows; `predicate` can state the condition. Edge `usage` records which unmatched
+side to `keep`, how to handle `aggregation`, and any `role` or `purpose`.
+Structured `comparisons` align multiple anchors on one or more keys through
+`align_on`. Typed `gaps` can cite `logical_entities`, `logical_links`,
+`datasets`, `columns`, `edges`, and `related_catalog_datasets` without inventing
+a relationship.
 
-From the repository root, run the service and make the first proxy call with `--question`. Later calls use the same context file; `--entity` records a logical entity name:
+The [query-graph-api skill](skills/query-graph-api/SKILL.md) is a declarative,
+script-free Agent Skill. It contains `SKILL.md`, the [graph API reference](skills/query-graph-api/references/graph-api.md),
+the [AKG format guide](skills/query-graph-api/references/akg-format.md), and an
+[AKG schema copy](skills/query-graph-api/references/akg.schema.json) identical
+to the [project schema](resources/schema/akg.schema.json). Use the client to
+discover logical links, resolve them to datasets and directed edges, and write
+an AKG with `status: "draft"` following the format guide. Then review and
+finalize it:
 
 ```bash
-python3 skills/query-graph-api/scripts/service.py start
-GRAPH_WORK=$(mktemp -d)
-GRAPH_CONTEXT="$GRAPH_WORK/question.json"
-python3 skills/query-graph-api/scripts/query.py snapshot_info --context "$GRAPH_CONTEXT" --question 'How many loans are there per region?'
-python3 skills/query-graph-api/scripts/query.py get_entity_definitions '{"identity_id":"ACCOUNT_ID"}' --context "$GRAPH_CONTEXT"
-python3 skills/query-graph-api/scripts/query.py get_edges '{"node_id":"sqlite:lending.loan"}' --context "$GRAPH_CONTEXT" --entity 'Account'
-# After the agent writes the AKG to "$GRAPH_WORK/akg.json":
-cd "$GRAPH_WORK"
-data-ontology-graph-akg check akg.json
-data-ontology-graph-akg finalize akg.json
+data-ontology-graph-akg check akg.json --socket ~/.data-ontology-graph/graph.sock
+data-ontology-graph-akg finalize akg.json --socket ~/.data-ontology-graph/graph.sock
 data-ontology-graph-akg export akg.json --format markdown
 ```
 
-After writing `akg.json`, use this repository's `data-ontology-graph-akg` command for review. `check` reports findings without changing the file; pass `--socket PATH` or `--yaml PATH` to also resolve it against a graph. `finalize` resolves datasets and directed edges against the graph service or a YAML intermediary, requires no errors, and sets `status` to `final`. `export` produces a read-only Markdown copy.
+`check` reports findings without changing the file. Pass `--socket PATH` or
+`--yaml PATH` to check both layers against the live service or a YAML
+intermediary. `finalize` also resolves both layers, requires a clean result,
+and sets `status` to `final`; without a source option it uses the service-home
+socket. `export --format markdown` renders a read-only review copy to standard
+output, or to a file with `--output PATH`.

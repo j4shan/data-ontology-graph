@@ -59,7 +59,18 @@ def main(argv: list[str] | None = None) -> int:
         _print(finding)
     errors = sum(finding.severity == "error" for finding in findings)
     warnings = sum(finding.severity == "warning" for finding in findings)
-    print(f"{args.file}: {errors} error(s), {warnings} warning(s)")
+    infos = sum(finding.severity == "info" for finding in findings)
+    summary = f"{args.file}: {errors} error(s), {warnings} warning(s)"
+    if infos:
+        summary += f", {infos} info"
+    if isinstance(payload, dict) and isinstance(payload.get("logical"), dict) and isinstance(payload.get("physical"), dict):
+        summary += (
+            f" ({len(payload['logical'].get('entities') or [])} entities, "
+            f"{len(payload['logical'].get('links') or [])} links, "
+            f"{len(payload['physical'].get('datasets') or [])} datasets, "
+            f"{len(payload['physical'].get('edges') or [])} edges)"
+        )
+    print(summary)
     if errors:
         return 1
     if final:
