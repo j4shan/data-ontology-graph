@@ -1,39 +1,37 @@
 # Product requirements: graph API skill
 
-In the skill context, an abstract knowledge graph (AKG) is a cut of a data knowledge graph—a conglomerate of dataset nodes, entity relationship edges, and data statistics provided by the data-ontology-graph service.
+In the skill context, an abstract knowledge graph (AKG) is a two-layer cut of the data knowledge graph—linking business-term logical entities and entity links to their realizing datasets and concrete directed edges provided by the local service.
 
 ## Purpose
 
-- **Tool discovery:** List the graph service API documentation with detailed descriptions of functionality and configurability.
-- **Provide best practices:** Provide context management practices and an analytic workflow.
+- **Tool discovery:** Document the graph service API and how to invoke it through the installed local CLI client.
+- **Analytical workflow:** Guide agents through two-layer discovery (logical layer to dataset layer), large-response context discipline, and two-layer AKG authoring.
 
 ## Non-goals
 
-The skill does not output queries or handle AKG -> query translation.
+The skill does not generate queries or translate an AKG into a query language.
 
 ## Tool and API access
 
 | ID | Clause |
 | --- | --- |
-| 1.1 | Provide detailed and up-to-date data-ontology-graph service API documentation. Show the response schema and all configurable parameters. |
-| 1.2 | The skill cannot contain references to project source code. Required public contracts must exist in the skill directory. The AKG schema is an example. |
-| 1.3 | The skill must not contain rules that restrict resource usage, such as API calls. |
+| 1.1 | Provide complete, up-to-date graph service API documentation covering all served methods, parameters, bounds, and response schemas. |
+| 1.2 | The skill contains no references to project source code. Required public contracts, including the AKG JSON Schema and format guide, live inside the skill directory. |
+| 1.3 | The skill imposes no rules restricting resource usage such as API call counts. |
 
 ## Distribution and Setup
 
 | ID | Clause |
 | --- | --- |
-| 2.1 | The skill design follows the Agent Skills open standard. The dependencies of bundled tools must be specified in a setup section in skill.md. |
-| 2.2 | The skill discovers the local graph service through a default service location known to both the skill and the service, without requiring the user to supply that location. |
+| 2.1 | The skill follows the Agent Skills open standard as a declarative, script-free user-scoped skill (`~/.agents/skills/query-graph-api`). Its setup section names the installed local CLI prerequisite (`data-ontology-graph-client` on `PATH`). |
+| 2.2 | The installed CLI locates the local graph service via the shared per-user service home without requiring user configuration and starts the on-demand daemon automatically when needed. |
 | 2.3 | A future release will target a Model Context Protocol (MCP) server. |
 
 ## Best Practices for AI Agents
 
 | ID | Clause |
 | --- | --- |
-| 3.1 | Capture graph API response payloads in temporary files. 
-- File A: (1) The original question being analyzed. (2) A list (array) of logical entity names. 
-- File B: Graph traversal request and response payloads. 1 API call per section. |
-| 3.2 | Reference the temporary output from 3.1 to generate the AKG. |
+| 3.1 | Follow a two-layer workflow: discover business entities and logical connectivity first (`search`, `get_entity_links`, `find_paths`), then resolve selected logical links to realizing datasets and concrete directed edges (`get_entity_definitions`, `get_dataset`, `get_dataset_edges`, `get_relationship`). |
+| 3.2 | Keep working context compact on large catalogs by preferring aggregated or essential views, using direct `get_relationship` lookups once endpoint definition IDs are known on high-fan-out datasets, and programmatically slicing stashed large responses from the CLI's summary pointer. |
 
 Note: the graph model has no statistics fields. The metadata category is covered in future product roadmap.

@@ -157,7 +157,8 @@ def run_launchd_action(
 
     if action == "start" and probe(socket_path):
         return {"state": "running", **outcome}
-    CurrentArtifactStore(Path(arguments[arguments.index("--snapshot-dir") + 1])).load()
+    if action == "reload":
+        CurrentArtifactStore(Path(arguments[arguments.index("--snapshot-dir") + 1])).load()
     if not loaded:
         operation = "load"
     else:

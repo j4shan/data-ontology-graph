@@ -1,184 +1,98 @@
 ---
 name: query-graph-api
-description: Discover dataset metadata and explore relationships through the local Data Ontology Graph service. Generate an abstract knowledge graph (AKG) as a surrogate objective for a SQL analytical question.
+description: Query the local Data Ontology Graph service across its logical (business-term) and dataset layers, and express the resolved analytical solution as a two-layer Abstract Knowledge Graph (AKG).
 ---
 
-# Query the graph API
+# Query the Graph API
 
-This skill acts as a proxy for the Data Ontology Graph service: it discovers dataset metadata
-and explores relationships between datasets. For SQL analytical questions, it generates an
-abstract knowledge graph (AKG) as a surrogate objective: a selection of dataset nodes,
-relationship edges, and available graph properties that support answering the question.
-The skill does not generate queries or translate an AKG into a query language. The service
-does not currently provide data statistics.
+Use this skill to discover business entities, explore cross-entity and dataset-level relationships in the local Data Ontology Graph service, and express the resolved data blueprint for an analytical question as a **two-layer Abstract Knowledge Graph (AKG)**.
 
-## Skill configuration
+This skill does not generate or execute SQL, and the graph service does not read source data or serve row-level statistics.
 
-Automatic invocation is disabled in [agents/openai.yaml](agents/openai.yaml). Invoke the skill
-explicitly as `$query-graph-api` in Codex.
+## Setup and Tool Invocation
 
-## Setup
+Prerequisites:
+- `data-ontology-graph-client` on `PATH` (installed via `uv tool install`).
+- Local graph service configured in `~/.data-ontology-graph` (or `$DOG_HOME`).
 
-The bundled tools require Python 3.12 or later and use only its standard library. The local
-graph service must already be installed and configured with a published graph. Starting it
-through `scripts/service.py` requires macOS and `launchctl`; a service already running on a
-Unix-domain socket can be queried directly.
-
-Run the commands below from this skill's directory. Start the service when needed:
+Call any graph RPC method directly through `data-ontology-graph-client`:
 
 ```bash
-python3 scripts/service.py start
+data-ontology-graph-client snapshot_info
+data-ontology-graph-client search '{"query":"loan","kind":["identity","dataset","entity_relationship"]}'
+data-ontology-graph-client get_entity_links '{"identity_id":"loan_identity"}'
+data-ontology-graph-client find_paths '{"source_identity_id":"loan_identity","target_identity_id":"region_identity","max_links":3}'
+data-ontology-graph-client get_entity_definitions '{"identity_id":"account_identity","target_identity_ids":["region_identity"]}'
+data-ontology-graph-client get_dataset '{"node_id":"sqlite:lending.account"}'
+data-ontology-graph-client get_dataset_edges '{"node_id":"sqlite:lending.loan","view":"auto"}'
+data-ontology-graph-client get_relationship '{"edge_id":"D1-D8","from_node_id":"sqlite:lending.loan","from_dataset_columns":["account_id"]}'
 ```
 
-`running` or `started` means it is ready. Other states include a message describing what needs
-attention. The default socket is `~/.data-ontology-graph/graph.sock`. `$DOG_HOME` changes the
-service home; `$DOG_SOCKET` or `--socket PATH` overrides the socket for API calls.
+Invocation behavior:
+- The `graph.` prefix is optional (`search` and `graph.search` are equivalent).
+- Pass parameters as a positional JSON object or via `--params '{...}'`.
+- The default socket is `$DOG_SOCKET`, else `$DOG_HOME/graph.sock` (`~/.data-ontology-graph/graph.sock`). Pass `--socket PATH` to target an alternate socket.
+- When using the default service-home socket, `data-ontology-graph-client` automatically starts the on-demand `launchd` daemon if it is stopped (`--no-auto-start` disables this). You can also run `data-ontology-graph-launchd status` or `data-ontology-graph-launchd start`.
+- Exit codes: `0` for `{"result": ...}` (or a stashed pointer), `1` for a service or transport error `{"error": ...}`, and `2` for invalid local CLI arguments.
 
-Create a temporary working directory outside the skill and set the original question:
+Read [references/graph-api.md](references/graph-api.md) for the complete 8-method catalog, parameter bounds, response schemas, and field selection rules.
 
-```bash
-GRAPH_WORK=$(mktemp -d)
-GRAPH_CONTEXT="$GRAPH_WORK/question.json"
-QUESTION='How many loans are there per region?'
-python3 scripts/query.py snapshot_info --context "$GRAPH_CONTEXT" --question "$QUESTION"
-```
+## Two-Layer Analytical Workflow
 
-Use a separate temporary directory for each analytical question. The proxy writes File A to
-`$GRAPH_CONTEXT` and File B to the same path with its suffix replaced by `.traversals.md`.
-In this example, the files are `question.json` and `question.traversals.md`.
+The graph models knowledge on two linked layers. Work **top-down from the logical layer to the dataset layer**, verifying every claim before writing the AKG.
 
-## API documentation
+### Layer 1: Business-Term Logical Exploration
 
-Read [references/graph-api.md](references/graph-api.md) for the complete method catalog,
-request parameters, response schemas, field selection, and traversal behavior.
+1. **Discover logical entities and stated relationships (`search`):**
+   - Start by searching business terms from the question (`kind: ["identity", "entity_relationship", "dataset", "column"]`).
+   - Collect canonical `identity_id` values and note any stated cross-entity relationships (`X<n>`) matching the question's semantics.
+   - Use `snapshot_info` once to capture `api_version` and `version` for `graph.snapshot`.
 
-Call any documented method with the bundled proxy:
+2. **Inspect logical neighborhood (`get_entity_links`):**
+   - For key logical entities, list linked entities with their derived `multiplicities`, `match_existences`, `common_dataset_count`, and `stated` cross-entity descriptions/claims.
+   - Use `link_kinds: "stated"` to focus on explicitly documented business relationships, or `"all"` (default) to include dataset-inferred entity links.
+   - Note that a stated link with `common_dataset_count: 0` is documented business knowledge that no dataset in the catalog currently realizes—a candidate data gap.
 
-```bash
-python3 scripts/query.py search '{"query":"loan","kind":["dataset","identity"]}' \
-  --context "$GRAPH_CONTEXT"
-python3 scripts/query.py get_entity_definitions '{"identity_id":"ACCOUNT_ID"}' \
-  --context "$GRAPH_CONTEXT"
-python3 scripts/query.py get_edges '{"node_id":"sqlite:lending.loan"}' \
-  --context "$GRAPH_CONTEXT" --entity 'Account'
-```
+3. **Plan multi-hop logical connectivity (`find_paths`):**
+   - Find paths or participant subgraphs between two logical entities (`source_identity_id`, `target_identity_id`).
+   - Start with explicit filters matching the question's semantics (for example, `multiplicity: ["many:1", "1:1"]` or `order: "converging"` when two fact entities meet at a shared dimension, `avoid_identity_ids` to exclude ubiquitous entities like `tenant` or `user`, `participant_identity_ids` with `participation: "legs"` or `"closed"`, and `self_links: true` for hierarchies such as employee-to-manager).
+   - Always inspect `filter_report` and `relaxations` on every response (even when `total > 0`): if a single relaxation dramatically widens the result, verify you did not filter out the true business route.
+   - `find_paths` returns logical entities and entity links only—never datasets.
 
-`graph.` is optional in method names. The proxy prints the service's `result` or `error`
-payload without changing its structure. `--entity NAME` adds a logical entity name to the
-question file; repeat it for additional names. Use names returned by the service.
-The proxy exits 0 for a result, 1 for a service or connection error, and 2 for invalid local
-input. A local input error makes no API call.
+### Layer 2: Dataset Realization and Relationship Verification
 
-## Best practices
+4. **Resolve logical entities and links to candidate datasets (`get_entity_definitions`):**
+   - To find datasets realizing a logical entity—or candidate bridge datasets realizing an entity link `(A, B)`—call `get_entity_definitions` with `identity_id: A` and `target_identity_ids: [B]` (up to 4 targets, AND semantics).
+   - Check the returned `view`. Under `view: "auto"`, >200 matching datasets returns an `aggregated` top-20 histogram of co-occurring entities; add `target_identity_ids` or `entity_universe` filters, or pass `view: "detailed"` and follow `next_cursor` until `null` (`truncated` can stay `true` on the final page).
+   - Co-occurrence on a dataset is only a candidate bridge—inspect column descriptions, `effective_description` (roles such as placement date vs. ship date), `grain`, and relationship claims before selecting it.
 
-Use discovery to identify relevant datasets and logical entities, then explore their
-relationships. Select the graph knowledge that serves the analytical question, using the
-datasets' grain, column descriptions, entity roles, and directional relationship claims.
+5. **Inspect dataset metadata and concrete directed edges (`get_dataset`, `get_dataset_edges`, `get_relationship`):**
+   - Call `get_dataset` on candidate datasets to verify full `accessor`, `grain`, `columns`, `entity_definitions`, and `unknown_fields`.
+   - Call `get_dataset_edges` to inspect concrete outgoing directed edges (`edge_id`, directional `multiplicity` and `match_existence`, reverse claims, and endpoint effective descriptions). Under `view: "auto"`, high fan-out (>200 connected datasets) returns an `aggregated` histogram; narrow with `identity_id` / `from_dataset_columns` (source role) and `target_identity_ids` (required entities on connected datasets), then request `view: "detailed"`.
+   - **High-fan-out shortcut:** Once `get_dataset` gives you the exact snapshot-local `D<n>` IDs on two target datasets for a shared `identity_id`, call `get_relationship` directly with `edge_id: "D<i>-D<j>"` (`i < j`) and `from_node_id`/`from_dataset_columns` instead of scanning all edges with `get_dataset_edges`—this returns a tiny, exact payload (~3 KB).
+   - Remember: stated cross-entity claims describe the business pair, while derived entity-definition claims describe the physical dataset join. Both keep their own values and may differ. Never hide a stated relationship by writing `"stated": null` when the graph holds one.
 
-Use `get_entity_definitions` to discover where a primary logical entity is defined. Its
-`identity_id` is required. An optional `entity_universe` list limits primary definitions by
-coverage; optional `target_identity_ids` requires every selected dataset to contain each
-target entity. Up to four distinct targets can be supplied in addition to the primary. These
-filters apply before counts and view selection. The returned `dataset_count` counts matching
-datasets, while `primary_definition_count` counts qualifying primary roles on them.
-`view: "auto"` returns `aggregated` when the filtered dataset count is greater than
-`dataset_threshold` (default 200), and `detailed` at or below it. Inspect the returned `view`.
-The aggregated top-20 histogram counts other logical entities across all matching datasets,
-including selected non-primary targets. It can help choose target IDs for a narrower call. It has no
-dataset or definition records. Request `view: "detailed"` to inspect whole-dataset pages of
-qualifying primary definitions and all definitions of the selected targets. `limit` counts
-datasets per page, not definitions. Both views support table and records formats.
+## Managing Large Responses
 
-If a detailed result has a non-null `next_cursor`, repeat the same `identity_id`,
-`entity_universe`, `target_identity_ids`, `limit`, `dataset_threshold`, and `response_format`
-with that cursor until `next_cursor` is null. The `view` may be `auto` or `detailed` during
-continuation. `truncated` can remain true on the final page, so use `next_cursor` to detect
-completion. A shared dataset is a candidate bridge; membership alone does not establish
-row-level value co-occurrence or business meaning. Inspect its definitions and relationship
-claims before selecting graph evidence for an AKG.
+Resolving a business question on a large catalog can generate lengthy API payloads. Keep raw noise out of working context:
+- Prefer compact API shapes during discovery: `view: "auto"` or `"aggregated"`, `detail: "essential"` or `"standard"`, `response_format: "table"`, and bounded `limit`.
+- By default, `data-ontology-graph-client` automatically stashes responses larger than 16 KB to a temporary JSON file and prints a compact pointer:
+  ```json
+  {
+    "stashed": true,
+    "path": "/tmp/.../dog-responses/....json",
+    "bytes": 94210,
+    "method": "graph.get_dataset_edges",
+    "summary": { "...": "..." }
+  }
+  ```
+- Read `summary` first (`view`, counts, `truncated`, `next_cursor`, `filter_report`, `relaxations`). To extract only the relevant items from `path`, slice it with a short `python3` or `jq` one-liner rather than loading the entire file into context.
+- Pass `--inline` when you intentionally want raw JSON piped directly to stdout (for example, `data-ontology-graph-client ... --inline | jq ...`).
 
-For `get_edges`, inspect the returned `view` before reading relationships. An `aggregated`
-response gives exact `fan_out_count` and a top-20 `histogram` of logical entities across the
-filtered connected datasets; it has no `datasets` or `edge_fields` and supplies no edge evidence.
-Choose target entity IDs from the histogram or another lookup, then repeat the source
-`node_id`, `identity_id`, and `from_dataset_columns` with the complete desired
-`target_identity_ids` list. Each target must occur on the connected dataset, but need not occur
-on the source or in the histogram. Multiple target IDs are an AND filter. These targets refine
-which datasets remain; they do not change which source definitions connect to them.
+## Expressing the Solution as a Two-Layer AKG
 
-Request `view: "detailed"` for concrete relationships when needed. Read its grouped directed
-edges and endpoint evidence for the AKG. If `next_cursor` is non-null, repeat the original
-parameters with that opaque cursor and continue until `next_cursor` is null. Keep the same
-filters, `limit`, `fan_out_threshold`, `detail`, `fields`, and `response_format` on every page;
-`view` may be `auto` or `detailed`. A detailed page's `truncated` can remain true on the last
-page, so use `next_cursor` to decide when enumeration is complete. Each call is self-contained.
-`get_entity_definitions` has its own primary and target scope; it does not apply the
-`get_edges` source or target filters.
-
-Cross-entity relationships are stated knowledge about how two logical entities relate in the
-business, such as "An impression conditionally causes a click." `get_entity_relationships` lists
-them at one logical entity. `find_paths` finds the paths between two logical entities: a step
-joins two logical entities defined on a common dataset or related by a stated cross-entity
-relationship, and each step carries its derived multiplicity and match existence and, when
-stated, its descriptions and stated claims, read in the direction of travel. It returns what
-exists under the request's filters (step bound, stated steps only, multiplicity and match
-existence per step and their order, avoided logical entities, participating logical entities,
-self steps) and reports how the result would change under each filter, including the single
-changes that widen it and their counts, so the request can be narrowed or relaxed. A path is one way to plan a route before looking at datasets: each step can be resolved
-to datasets through `get_entity_definitions` with the other logical entity as a target, and
-through the relationships between those datasets. The stated claims describe the business pair;
-the realizing relationships between entity definitions carry their own derived claims, which may
-differ; each keeps its own value. The definitions' effective descriptions distinguish roles such
-as a placement date and a ship date. A stated step with no common dataset is stated knowledge
-the data does not hold.
-
-Keep two temporary files and refer to both when generating the AKG.
-
-**File A — question and logical entities.** A JSON document:
-
-```json
-{
-  "question": "How many loans are there per region?",
-  "logical_entities": ["Account"]
-}
-```
-
-**File B — traversal evidence.** A Markdown file with one API call per section. Each section
-contains a Python literal with exactly two fields, `request` and `response`, whose values
-are triple-quoted strings containing JSON:
-
-````markdown
-## graph.get_edges
-
-```python
-{
-  "request": """
-{"method": "graph.get_edges", "params": {"node_id": "sqlite:lending.loan"}}
-""",
-  "response": """
-{"error": {"code": -32004, "message": "unknown dataset sqlite:lending.loan"}}
-"""
-}
-```
-````
-
-The example illustrates an error response; successful responses keep the complete `result`.
-Read each fenced Python literal as data with `ast.literal_eval`, never by importing or
-executing it.
-
-The proxy accumulates request/response pairs for `get_edges`, `expand_subgraph`, `find_paths`,
-and `find_connecting_subgraph`, including service errors.
-Object discovery and lookup calls (`search`, `get_dataset`, `get_entity_definitions`,
-`get_entity_relationships`, and `get_relationship`) are printed but do not enter File B. Connection failures have no service response and are reported separately.
-
-Reread both temporary files when generating the AKG. Use aggregated responses for discovery;
-select concrete edges only from detailed traversal responses, with object lookups for additional
-metadata as needed. Follow the
-bundled [AKG format guide](references/akg-format.md) and
-[AKG schema](references/akg.schema.json). Preserve graph facts and explicit unknowns; keep
-analytical reasoning separate from them. Disconnected selections are valid when the question
-needs separate facts or the graph lacks a required connection.
-
-Write the AKG to the caller's output path, or to `$GRAPH_WORK/akg.json` when none is given,
-and report its location. Keep its status `draft` unless a graph-aware finalizer has validated
-it. Keep both temporary files available while reviewing the selection.
+Write the resolved AKG as JSON following [references/akg-format.md](references/akg-format.md) and [references/akg.schema.json](references/akg.schema.json):
+- Record the business-term structure in `logical` (`entities` and `links`, with `realizing_node_ids` linking each logical link to the dataset(s) that realize it).
+- Record the selected datasets and concrete directed edges in `physical` (`datasets` and `edges`).
+- Preserve graph facts, IDs (`identity_id`, `X<n>`, `node_id`, `C<n>`, `D<n>`, `D<i>-D<j>`), and explicit `unknown` claims unchanged. Never invent relationships to bridge disconnected components—record missing realizations in `gaps`.
+- Record `status: "draft"` until validated. When `data-ontology-graph-akg` is available on `PATH`, run `data-ontology-graph-akg check <file>` or `data-ontology-graph-akg finalize <file>` to verify both layers against the live service.
