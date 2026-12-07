@@ -1,227 +1,193 @@
 # Data Ontology Graph
 
-A persistent knowledge graph of datasets, logical entities, entity
-definitions, and relationships. Source-controlled YAML builds one read-only
-current artifact. One local singleton service reads that artifact and exposes
-sessionless JSON-RPC tools over a Unix-domain socket.
+Data Ontology Graph is a local, read-only knowledge graph for discovering how business entities are represented across datasets. Maintainers publish a validated YAML catalog as one offline snapshot. Engineers and AI agents explore its logical entities, physical datasets, and relationship evidence through a shared local service. An agent can turn that evidence into a two-layer abstract knowledge graph (AKG) for an analytical question.
 
-## Requirements
+The graph describes datasets; it does not open them, read source rows, store credentials, or generate or execute SQL. A dataset may be a table, stream, document, or another addressable resource. The catalog records what maintainers know, including what they have **not** established.
 
-1. Model logical entities and their relationships across addressable datasets
-   without assuming every dataset is a SQL table.
-2. Publish one validated current offline artifact from governed YAML.
-3. Provide local search, lookup, and graph-navigation evidence for agent-built
-   abstract knowledge graphs.
+## Ontology mental model
 
-Project decisions live under [`project_metadata/`](project_metadata/):
-[product functions](project_metadata/product/functional.md) and
-[qualities](project_metadata/product/non_functional.md),
-[system design](project_metadata/system_design/functional.md) and its
-[non-functional design](project_metadata/system_design/non_functional.md), and
-[project configuration](project_metadata/project_configuration.md).
+### Two connected layers
 
-## Setup
+The **logical layer** names storage-independent business entities with contributor-authored `identity_id` values. Maintainers may state a cross-entity relationship between two logical entities, including descriptions and directional claims. It receives a snapshot-local `X<n>` ID and remains valid even if no dataset realizes it.
 
-Python 3.12+ is required. Use [uv](https://docs.astral.sh/uv/) to create the
-project virtual environment and install from `uv.lock`.
+The **physical layer** describes addressable datasets with contributor-authored `node_id` values, credential-free accessors, explicit grain, and physical columns. An entity definition connects a dataset's columns to one logical entity. Its identity is `(node_id, identity_id, dataset_columns)`, so a dataset can define the same entity in different roles. Each definition receives a snapshot-local `D<n>` ID. Definitions that share a logical entity can form a physical relationship, including definitions on the same dataset. The graph derives that relationship when requested; it does not store every possible pair.
+
+![Logical entities and physical datasets remain separate but connect through entity definitions](resources/img/two-layer-ontology.png)
+
+Stated logical claims and derived physical claims are independent. A business relationship can exist without a realizing dataset; a shared logical entity can connect two datasets without proving that their rows co-occur or that a particular business relationship holds.
+
+### Typed claims and unknowns
+
+An entity definition records `unique`, `total`, `conforms`, and `entity_universe`. For a relationship between two definitions, the graph derives directional **multiplicity** from both endpoints' `unique` values. It derives directional **match_existence** from `total`, `conforms`, `entity_universe`, and optional explicit containment evidence. For example, a total definition whose keys conform to an entity population has an `always` match into a definition known to cover that complete population. A nullable key permits an `optional` match. When the evidence establishes neither, the result is `unknown`.
+
+![Multiplicity and match existence derive from different evidence, with unknown preserved](resources/img/claim-derivation.png)
+
+Multiplicity describes how many records may correspond; match existence describes whether a record must find a match. They are orthogonal. `unknown` is a first-class typed value, and responses also surface unresolved fields in `unknown_fields`. Sparse sidecar annotations add descriptive notes and tags to selected physical relationships without altering structural claims or expanding the graph into an all-pairs edge list. Descriptive text never substitutes for a typed claim.
+
+### Identifier scope
+
+Contributors choose opaque `identity_id` and `node_id` values; consumers should not parse meaning from their spelling. The build assigns deterministic `D<n>` entity-definition IDs, `C<n>` column IDs, and `X<n>` stated-relationship IDs. A physical relationship has an `edge_id` such as `D1-D8`, with definition IDs in ascending order. These generated IDs are valid only for the snapshot identified by `snapshot.version`. Check that version before reusing an ID or paginated cursor after publication.
+
+## Major design choices
+
+| Choice | Benefit |
+| --- | --- |
+| **One local shared daemon.** A user-owned `launchd` job serves JSON-RPC 2.0 over the owner-only Unix socket `~/.data-ontology-graph/graph.sock`. It holds one immutable snapshot and static `marisa-trie` search index for all workspaces and agents. | No network listener or network dependency; concurrent, read-only, sessionless queries share one loaded graph. The job starts on demand, never at login, and `launchd` restarts it after a crash while the job is loaded. |
+| **Lazy physical relationships.** The artifact stores entity membership, stated cross-entity relationships, and sparse annotations, then derives `D<i>-D<j>` pairs on request. | Ubiquitous entities do not create a quadratic clique of stored edges. |
+| **Governed YAML and atomic publication.** Schema validation gates a deterministic whole-artifact build before promotion. | Catalogs are reviewable and reproducible. A failed build or replacement preserves the previous current artifact. |
+| **Progressive, context-aware navigation.** Eight read-only API methods move from business terms to dataset definitions and exact relationships. The unified client starts the default daemon when needed and stashes large responses. | Agents can request evidence in small steps, avoid high-fan-out output, and keep bulky JSON out of working context. |
+
+![Agent navigation through the shared daemon, unified CLI, and two-layer AKG](resources/img/agent-native-api.png)
+
+## User Setup
+
+Install [uv](https://docs.astral.sh/uv/) and Python 3.12 or later. From a checkout of this repository, install the five commands into an isolated user tool environment and expose the declarative Agent Skill to your agent:
 
 ```bash
-uv python install 3.12
-uv venv --python 3.12
-source .venv/bin/activate
-uv sync --extra dev
+uv tool install .
+mkdir -p ~/.agents/skills
+ln -s "$(pwd)/skills/query-graph-api" ~/.agents/skills/query-graph-api
 ```
 
-`uv sync` makes the `.venv` match `uv.lock`: it installs this package and its
-runtime dependencies, and it removes anything in the venv that is not in the
-lockfile. `--extra dev` also installs `pytest`; without it, tests will not run.
+You may copy `skills/query-graph-api` instead of linking it. The installed commands are `data-ontology-graph-publish`, `data-ontology-graph-launchd`, `data-ontology-graph-server`, `data-ontology-graph-client`, and `data-ontology-graph-akg`.
 
-## YAML intermediary
+Publish a finalized catalog, configure the local job once, and verify the service:
 
-The initial target build path reads a finalized YAML directory through its sibling
-`directory-manifest.yaml`, assembles the logical entity and node collections deterministically,
-and validates the result before ingestion. The logical-entity registry and each dataset's entity
-definitions establish logical-entity membership: a definition identifies the dataset columns
-that realize a registered logical entity. Definitions of the same logical entity can form a
-relationship, including two definitions on one dataset. The graph groups definitions by logical
-entity and gives each entity definition a snapshot-local `D<n>` ID. A relationship's `edge_id`
-combines its endpoint definition IDs in ascending order, for example `D1-D8`. The ID is opaque
-and valid only in the snapshot that issued it. Multiplicity, match
-existence, and unknown claims follow from the definitions' `unique`, `total`, `conforms`, and
-`entity_universe` properties. Sparse annotations accompany selected relationships. Build and
-compact-artifact load do not enumerate every possible pair. The governed JSON Schemas are under
-[`resources/schema/`](resources/schema/): `intermediary-directory.schema.json`
-governs the manifest and `intermediary.schema.json` governs the assembled document. Graph tests
-use the synthetic, single-file schema version `"1"` [lending fixture](tests/fixtures/lending/catalog.yaml)
-and the [open-accessor fixture](tests/fixtures/open_accessor/catalog.yaml), which records datasets
-in several storage providers. Neither describes a real data source.
-
-Each dataset's `accessor` is a credential-free path of information to its data, written in the
-contributor's own words. `kind` (required) names the kind of system, such as `postgresql` or
-`kafka`, with no fixed vocabulary. `endpoint` (required) is where the path starts, in any form: a
-server address, URI, account identifier, connector-plugin connection name, or a shared document
-with connection details. `labels` (a map of strings) and `properties` (any JSON object) are
-optional. The product ships no provider schemas; access requirements stay in connector plugins.
-Credentials and secrets are not allowed in an accessor. The build rejects two datasets whose
-`kind`, `endpoint`, and `properties` are equal. An accessor longer than 256 characters in
-canonical JSON produces a build-report warning, which the publish command prints, and is still
-accepted. See [graph-model.md](project_metadata/product/graph-model.md) clauses 2.3 and 2.6–2.10.
-Test data sources, reviewed reference catalogs, generated catalogs, published graph artifacts,
-and AKG evaluation live in the sibling [Critic](../data-ontology-agent-critic/) project.
-
-```python
-from data_ontology_graph.builder import build_snapshot_from_yaml
-
-snapshot, report = build_snapshot_from_yaml(
-    "path/to/catalog/yaml"
-)
+```bash
+data-ontology-graph-publish --yaml-dir path/to/catalog/yaml
+data-ontology-graph-launchd setup
+data-ontology-graph-launchd start
+data-ontology-graph-client snapshot_info
 ```
 
-The build report counts datasets and entity definitions and locates unknown input claims without
-listing an unknown entry for every implicit relationship. A requested relationship reports its
-own derived unknown claims. The graph offers no list of all relationships.
+`start` waits until the daemon answers. After publishing a replacement artifact, run `data-ontology-graph-launchd reload` so the service loads it. After upgrading the installed software, republish from YAML before reloading.
 
-A directory catalog has this layout:
+## Authoring and publishing catalogs
+
+A directory catalog has a `directory-manifest.yaml` beside a `yaml/` directory. The manifest names each collection file relative to `yaml/`:
 
 ```text
 catalog/
 ├── directory-manifest.yaml
 └── yaml/
     ├── identities.yaml
+    ├── entity_relationships.yaml   # optional
     ├── customers.yaml
     └── orders.yaml
 ```
 
-The manifest uses schema version `"1"` and names every collection file relative to `yaml/`:
-
 ```yaml
 schema_version: "1"
 logical_identities: identities.yaml
-entity_relationships: entity_relationships.yaml  # optional
+entity_relationships: entity_relationships.yaml  # omit if absent
 nodes:
   - customers.yaml
   - orders.yaml
 ```
 
-Each listed file also declares schema version `"1"` and contains exactly its named collection.
-The logical entity collection has one owner file, and so does the optional cross-entity
-relationship collection. Each cross-entity relationship names two logical entity IDs in
-ascending order as `endpoints`, states a `multiplicity` read from the first endpoint to the
-second and a two-value `match_existence` in endpoint order (`unknown` is written explicitly),
-and lists one description per way they relate. One or more node files partition the single
-assembled `nodes` list. Unlisted files, missing files, duplicate paths, paths outside the
-YAML directory, mixed collection ownership, and conflicting schema versions block construction.
-A finalized YAML directory may contain only `.yaml` and `.yml` files.
+Every listed file declares `schema_version: "1"` and owns its named collection. The manifest has one logical-entity file, at most one stated cross-entity relationship file, and one or more dataset node files. Missing or unlisted files, duplicate or escaping paths, mixed collection ownership, and conflicting versions stop construction. A single-file assembled YAML catalog is also supported; see the [synthetic lending fixture](tests/fixtures/lending/catalog.yaml) and [open-accessor fixture](tests/fixtures/open_accessor/catalog.yaml).
 
-Single-file input remains available and is validated directly as an assembled intermediary.
+Each dataset includes a credential-free `accessor`. Its required `kind` names the system type without a fixed provider vocabulary, and its required `endpoint` describes where access begins. Optional `labels` and `properties` provide further locator context. The graph ships no provider schemas and rejects credentials in accessors. Accessors whose canonical JSON exceeds 256 characters produce a soft build-report warning; they remain valid. Each dataset also states its grain and relevant columns and entity definitions as known. A stated cross-entity relationship names its two `identity_id` endpoints in ascending order and records descriptions, multiplicity, and two match-existence values; `unknown` must be explicit where appropriate.
 
-The builder does not read SQLite catalogs, infer relationships from database keys or column
-names, decompose composite primary keys, or apply overlays.
+`data-ontology-graph-publish` validates the governed [directory](resources/schema/intermediary-directory.schema.json) and [assembled intermediary](resources/schema/intermediary.schema.json) schemas, builds a compact snapshot, reports counts and located unknown input claims, and atomically replaces the current artifact. The artifact contains `nodes.json`, `annotations.json`, and `entity_relationships.json`; it contains no all-pairs physical edge file. Publication stays offline. A failed publication leaves the previous artifact available.
 
-Without activating the venv:
+## Local Graph Service and navigation API
 
-```bash
-uv sync --extra dev --python 3.12
-uv run pytest -q
-```
+The private service home is `~/.data-ontology-graph`, or `$DOG_HOME` when set:
 
-## Local graph service
-
-The service and its files live in one private, per-user service home, `~/.data-ontology-graph`
-(or `$DOG_HOME`):
-
-| Path | Content |
+| Path | Purpose |
 | --- | --- |
-| `current-graph/` | The published artifact |
-| `service.plist` | The on-demand `launchd` job that runs the service |
-| `graph.sock` | The service socket, present only while the service runs |
+| `current-graph/` | Published snapshot |
+| `service.plist` | On-demand `launchd` job configuration |
+| `graph.sock` | Owner-only Unix socket while the service runs |
 | `logs/` | Service output and error logs |
 
-Publish the current artifact into the home, then set up the job once:
+The plist stays in the service home, outside `~/Library/LaunchAgents`, so it does not start at login. Use `data-ontology-graph-launchd status`, `start`, `reload`, and `stop` to manage the loaded job. `setup` and `reload` validate the artifact; `stop` unloads the job. The service opens no network listener.
 
-```console
-data-ontology-graph-publish --yaml-dir path/to/finalized-yaml-directory
-data-ontology-graph-launchd setup
-```
+The service exposes exactly eight read-only, sessionless JSON-RPC 2.0 methods with `api_version: "1"`:
 
-New artifacts contain `nodes.json` for the registry and dataset definitions,
-`annotations.json` for sparse relationship annotations, and `entity_relationships.json` for
-cross-entity relationships between logical entities. Relationships between entity definitions
-are derived from membership when requested, not stored. Publication replaces the current artifact
-atomically; it warns about any file in the replaced directory that is not an artifact file, which
-the replacement removes. Reload the service after publishing.
+| Logical layer | Purpose |
+| --- | --- |
+| `graph.snapshot_info` | Read API and snapshot versions and graph counts. |
+| `graph.search` | Find logical entities, stated relationships, datasets, definitions, and columns. |
+| `graph.get_entity_links` | Inspect stated and dataset-derived links around a logical entity. |
+| `graph.find_paths` | Find ranked logical paths or participant subgraphs; inspect `filter_report` and `relaxations` to see how filters affected discovery. |
 
-The service runs only on demand. Nothing starts it at login, because the job's property list sits
-in the service home rather than in `~/Library/LaunchAgents`. Start and stop it as needed; while it
-is started, `launchd` restarts it after an unexpected failure, and logging out stops it:
+| Dataset and discovery | Purpose |
+| --- | --- |
+| `graph.get_entity_definitions` | Find datasets that realize a logical entity and optional co-occurring entities. |
+| `graph.get_dataset` | Inspect one dataset, its columns, grain, accessor, and definitions. |
+| `graph.get_dataset_edges` | Explore directed physical relationships from a dataset. |
+| `graph.get_relationship` | Fetch one exact `D<i>-D<j>` relationship and its directional claims. |
 
-```console
-data-ontology-graph-launchd start     # waits until the service answers
-data-ontology-graph-launchd status
-data-ontology-graph-launchd reload    # after publishing a new artifact
-data-ontology-graph-launchd stop
-```
+Explore business terms first, then resolve them to datasets and inspect the exact physical edges. In `view: "auto"`, `get_entity_definitions` switches to a top-20 co-occurring-entity histogram above 200 matching datasets; `get_dataset_edges` does likewise above a fan-out of 200 connected datasets. Narrow the request or ask for `view: "detailed"` and follow its stateless `next_cursor`. Dataset-edge detail levels are cumulative: `essential`, `standard` (default), and `full`. If you already know the two `D<n>` IDs, `get_relationship` fetches their edge directly without scanning a high-fan-out neighborhood. The [API reference](skills/query-graph-api/references/graph-api.md) gives exact parameters, bounds, and response shapes.
 
-Every command finds the socket by itself: an explicit `--socket`, then `$DOG_SOCKET`, then the
-service home's. Call the same JSON-RPC request/response interface used by production. Every call
-carries a request ID; fire-and-forget notifications are not supported:
+Use `data-ontology-graph-client` from any workspace. It accepts a method with or without the `graph.` prefix and a positional JSON object or `--params`:
 
 ```bash
-data-ontology-graph-client graph.search --params '{"query":"customer"}'
+data-ontology-graph-client snapshot_info
+data-ontology-graph-client search '{"query":"customer"}'
+data-ontology-graph-client get_entity_links '{"identity_id":"customer_identity"}'
 ```
 
-The service supports snapshot information, lexical search, entity-definition discovery and dataset lookup,
-relationship detail, a dataset's directed edges, breadth-first subgraph expansion, ranked shortest paths,
-an approximate connecting subgraph for two to sixteen datasets, and the cross-entity
-relationships at a logical entity with ranked stated paths between two logical entities. It does
-not generate or validate SQL. For development, `data-ontology-graph-server` runs the service in
-the foreground with the same defaults.
-Membership-backed indexes serve these methods without constructing all pairs at startup. The
-graph API is version `5`. `graph.get_entity_definitions` discovers datasets containing a primary logical entity. An optional `entity_universe` filters
-the primary definitions; up to four distinct `target_identity_ids` can require additional
-entities on every selected dataset. The result reports exact matching dataset and primary
-definition counts. With `view: "auto"`, more than `dataset_threshold` matching datasets
-(default 200) produces an aggregated top-20 histogram of other logical entities; otherwise
-detail pages list whole datasets and their selected definitions. Use `next_cursor: null` to
-recognize the end of detail, even if `truncated` remains true. Dataset-level co-occurrence
-identifies candidate bridges, not row-level value co-occurrence or business meaning.
-`graph.get_edges` returns a detailed view or, when more than 200
-distinct other datasets are connected, an aggregated view by default. Its `view` parameter can
-request either view explicitly. An aggregated result reports exact fan-out and a top-20 histogram
-of logical entities on connected datasets; it contains no relationship edges. Use
-`target_identity_ids` to retain connected datasets containing every selected entity, then request
-the detailed view and follow `next_cursor` until it is null. Keep the same source filters while
-refining targets: `identity_id` and `from_dataset_columns` choose how the seed connects, whereas
-`target_identity_ids` choose which connected datasets remain. Other navigation methods retain
-their contracts and can still produce tenant shortcuts. The YAML schema is unchanged.
-Every API response carries a `snapshot` with the graph API `api_version` and snapshot `version`,
-including `graph.get_dataset` and `graph.get_relationship`. The version records the UTC build
-time. Callers holding snapshot-local IDs can detect a different snapshot by its `version`;
-the service does not detect IDs from another snapshot. Detailed `get_edges` and
-`get_entity_definitions` cursors also bind to the snapshot content.
-After a software upgrade, republish from the YAML intermediary with
-`data-ontology-graph-publish` so the service loads a current artifact.
+The stdlib-only client selects `--socket PATH`, then `$DOG_SOCKET`, then `$DOG_HOME/graph.sock` (or the default home socket). On the default service-home socket it starts the configured daemon if needed; `--no-auto-start` disables this. It prints the `{"result": ...}` or `{"error": ...}` body and exits with `0` for a result, `1` for a service or transport error, and `2` for invalid local arguments.
 
-## AKG contract and the query-graph-api skill
+Responses over 16 KB are written to an owner-only temporary JSON file. The printed pointer gives its path, size, method, and a compact summary, including useful counts and pagination fields. Read the summary before extracting only the needed records from the file. Use `--inline` for a full response or `--stash-threshold BYTES` to change the threshold (`0` disables stashing).
 
-An abstract knowledge graph (AKG) selects graph datasets and directed edges for one analytical objective. It has no format version; its schema follows the graph API version. It stores datasets as response-shaped records in a list. Each selected directed edge remains an API array inside the start dataset's `edge_groups`; its position names appear in the document's `edge_fields`. Agent reasoning lives in dataset `usage`, entity-definition `usage` keyed by `edge_id`, comparisons, and gaps. Disconnected components are valid when the objective asks for separate facts or the graph lacks a connection.
+## Agent Skill and two-layer AKG workflow
 
-The [query-graph-api skill](skills/query-graph-api/SKILL.md) documents best practices and bundles the [complete graph API reference](skills/query-graph-api/references/graph-api.md), [format guide](skills/query-graph-api/references/akg-format.md), and a [schema copy](skills/query-graph-api/references/akg.schema.json) identical to the public [AKG schema](resources/schema/akg.schema.json). Its `query.py` proxy prints each service result or error and keeps two files for one question: a JSON question file with logical entity names and a Markdown traversal file. For the context path `question.json`, these are `question.json` and `question.traversals.md`. The traversal file records requests and responses for directed-edge, subgraph, path, and connecting-subgraph calls, including service errors. The agent uses these files and the format guide to write the AKG at the caller's output path, or at `$GRAPH_WORK/akg.json`, with `status` set to `draft`.
+The [query-graph-api Agent Skill](skills/query-graph-api/SKILL.md) is script-free: it instructs an agent to call the installed client, inspect logical links, resolve datasets, and verify physical relationships. Its [AKG format guide](skills/query-graph-api/references/akg-format.md) explains how to express the answer as one JSON document governed by the [AKG schema](resources/schema/akg.schema.json).
 
-From the repository root, run the service and make the first proxy call with `--question`. Later calls use the same context file; `--entity` records a logical entity name:
+An AKG requires `status` (`draft` or `final`), the original `question`, `logical.entities` and `logical.links`, and `physical.datasets` and `physical.edges`. A logical link's `realizing_node_ids` names the selected datasets that realize it; an empty list can express a stated relationship with no selected realization. Physical edges are directed and carry the selected entity definitions and their graph claims. Optional `objective` and `graph.snapshot` retain intent and provenance. Structured `comparisons` use `align_on` for multi-anchor alignment. Typed `gaps` record missing or uncertain knowledge, with `related_catalog_datasets` for relevant datasets that are not selected into the physical layer.
+
+Column `usage.as` distinguishes a dataset-scope `filter`, which restricts rows, from a `flag`, which marks a criterion without filtering rows. Directed edge `usage` records which unmatched side to `keep`, when `aggregation` occurs, and any `role` or `purpose`. These are analytical choices in the AKG, not claims inferred by the graph. Keep an AKG as `draft` while resolving it, then check and finalize it:
 
 ```bash
-python3 skills/query-graph-api/scripts/service.py start
-GRAPH_WORK=$(mktemp -d)
-GRAPH_CONTEXT="$GRAPH_WORK/question.json"
-python3 skills/query-graph-api/scripts/query.py snapshot_info --context "$GRAPH_CONTEXT" --question 'How many loans are there per region?'
-python3 skills/query-graph-api/scripts/query.py get_entity_definitions '{"identity_id":"ACCOUNT_ID"}' --context "$GRAPH_CONTEXT"
-python3 skills/query-graph-api/scripts/query.py get_edges '{"node_id":"sqlite:lending.loan"}' --context "$GRAPH_CONTEXT" --entity 'Account'
-# After the agent writes the AKG to "$GRAPH_WORK/akg.json":
-cd "$GRAPH_WORK"
-data-ontology-graph-akg check akg.json
-data-ontology-graph-akg finalize akg.json
+data-ontology-graph-akg check akg.json --socket ~/.data-ontology-graph/graph.sock
+data-ontology-graph-akg finalize akg.json --socket ~/.data-ontology-graph/graph.sock
 data-ontology-graph-akg export akg.json --format markdown
 ```
 
-After writing `akg.json`, use this repository's `data-ontology-graph-akg` command for review. `check` reports findings without changing the file; pass `--socket PATH` or `--yaml PATH` to also resolve it against a graph. `finalize` resolves datasets and directed edges against the graph service or a YAML intermediary, requires no errors, and sets `status` to `final`. `export` produces a read-only Markdown copy.
+`check` reports findings without editing the AKG. Supply `--socket PATH` or `--yaml PATH` to check both layers against a live snapshot or YAML intermediary. `finalize` requires a clean resolution and sets `status` to `final`; without a source option it uses the service-home socket. `export` renders a read-only Markdown review copy to standard output or `--output PATH`.
+
+## Development Setup
+
+Contributors use a repository virtual environment, separate from the user-scoped tool installation:
+
+```bash
+uv python install 3.12
+uv venv --python 3.12
+uv sync --extra dev
+uv run pytest -q
+```
+
+`uv sync` installs the locked package and runtime dependencies; `--extra dev` adds `pytest`. To exercise the installed tools while editing this checkout, run `uv tool install --editable .`. For foreground service work, run `data-ontology-graph-server`; the deployed job and foreground server use the same socket interface.
+
+Tests use synthetic catalog fixtures under `tests/fixtures/<catalog>/`, one catalog per directory. Fixture `node_id` and `edge_id` values belong to that catalog only. This repository contains the graph core, skill, schemas, and unit fixtures. Test data sources, reviewed reference catalogs and AKGs, generated catalogs, published graph artifacts, and evaluation criteria and results live in a sibling evaluation project. Do not add vendored databases or generated artifacts here.
+
+## Project Structure
+
+```text
+src/data_ontology_graph/
+├── model/          # Ontology objects, typed claims, IDs, and derivation
+├── builder/        # YAML assembly, validation, reports, and publication
+├── store/          # Published snapshot loading
+├── query/          # Entity, path, definition, and edge discovery
+├── service/        # Read-only indexed graph views and search
+├── rpc/            # JSON-RPC server, client, and launchd lifecycle
+├── akg/            # AKG model, resolution, validation, CLI, and export
+└── home.py         # Service-home paths
+skills/query-graph-api/ # Script-free Agent Skill and API/AKG guides
+resources/
+├── schema/         # YAML intermediary and AKG JSON Schemas
+├── img/            # Ontology and architecture diagrams
+└── img_prompt/     # Figure generation briefs
+tests/              # Unit tests and synthetic catalog fixtures
+project_metadata/   # Internal product, design, and configuration records
+```
+
+The [ontology model](src/data_ontology_graph/model/) defines datasets, entity definitions, relationships, IDs, and claim derivation. The [builder](src/data_ontology_graph/builder/) and [store](src/data_ontology_graph/store/) create and load snapshots. [Query](src/data_ontology_graph/query/), [service](src/data_ontology_graph/service/), [RPC](src/data_ontology_graph/rpc/), and [service-home paths](src/data_ontology_graph/home.py) implement navigation and the local daemon. [AKG tooling](src/data_ontology_graph/akg/) checks and exports resolved plans. The [Agent Skill](skills/query-graph-api/) contains its workflow and reference guides; [schemas](resources/schema/), [diagrams](resources/img/), [figure prompts](resources/img_prompt/), and [tests](tests/) support the public contracts.
+
+### Internal Design Documents
+
+Formal product and architecture records live in `project_metadata/`, rather than in this public manual. Start with [product functions](project_metadata/product/functional.md), [product qualities](project_metadata/product/non_functional.md), and the [graph model](project_metadata/product/graph-model.md). The focused product records cover [graph navigation](project_metadata/product/graph-navigation.md), [object search](project_metadata/product/object-search.md), the [Agent Skill](project_metadata/product/graph-api-skill.md), and [knowledge quality validation](project_metadata/product/quality-validator.md) (planned). Implementation and operational decisions are in [functional system design](project_metadata/system_design/functional.md), [non-functional system design](project_metadata/system_design/non_functional.md), and [project configuration](project_metadata/project_configuration.md).

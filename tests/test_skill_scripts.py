@@ -1,27 +1,12 @@
-import ast
-import sys
-from testkit import ROOT
+import json
+from testkit import ROOT, SCHEMAS
 
 SKILL = ROOT / "skills" / "query-graph-api"
-SCRIPTS = sorted((SKILL / "scripts").glob("*.py"))
-BUNDLED = {script.stem for script in SCRIPTS}
 
 
-def test_bundled_scripts_import_only_the_standard_library_and_each_other() -> None:
-    assert {script.name for script in SCRIPTS} == {"graph_call.py", "query.py", "service.py"}
-    for script in SCRIPTS:
-        tree = ast.parse(script.read_text(encoding="utf-8"))
-        imported = {
-            alias.name.split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            node.module.split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0
-        }
-        assert imported - {"__future__"} - BUNDLED <= set(sys.stdlib_module_names), script.name
+def test_skill_is_script_free() -> None:
+    scripts_dir = SKILL / "scripts"
+    assert not scripts_dir.exists() or list(scripts_dir.glob("*.py")) == []
 
 
 def test_the_skill_names_no_project_code() -> None:
@@ -29,3 +14,9 @@ def test_the_skill_names_no_project_code() -> None:
         if path.is_file() and path.suffix in {".md", ".py", ".yaml"}:
             text = path.read_text(encoding="utf-8")
             assert "data_ontology_graph" not in text and "../.." not in text, path
+
+
+def test_skill_bundles_the_current_akg_schema() -> None:
+    bundled = json.loads((SKILL / "references" / "akg.schema.json").read_text(encoding="utf-8"))
+    source = json.loads((SCHEMAS / "akg.schema.json").read_text(encoding="utf-8"))
+    assert bundled == source

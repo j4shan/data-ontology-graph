@@ -54,6 +54,7 @@
     },
     "Column": {
       "additionalProperties": true,
+      "description": "One catalog-grounded column selected for the objective (SQL usage belongs in Layer 3).",
       "properties": {
         "description": {
           "anyOf": [
@@ -77,13 +78,25 @@
             }
           ],
           "default": null,
-          "description": "The column's snapshot-local ID.",
+          "description": "The column's snapshot-local ID (`C<n>`).",
           "title": "Id"
         },
         "name": {
           "minLength": 1,
           "title": "Name",
           "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
         },
         "synonyms": {
           "anyOf": [
@@ -131,33 +144,8 @@
           "minLength": 1,
           "title": "Node Id",
           "type": "string"
-        }
-      },
-      "required": [
-        "node_id",
-        "column"
-      ],
-      "title": "ColumnReference",
-      "type": "object"
-    },
-    "ColumnUsage": {
-      "additionalProperties": true,
-      "properties": {
-        "as": {
-          "enum": [
-            "measure",
-            "count",
-            "group",
-            "filter",
-            "time",
-            "absence",
-            "join_only",
-            "output"
-          ],
-          "title": "As",
-          "type": "string"
         },
-        "note": {
+        "role": {
           "anyOf": [
             {
               "type": "string"
@@ -167,61 +155,66 @@
             }
           ],
           "default": null,
-          "title": "Note"
-        },
-        "value": {
-          "$ref": "#/$defs/JsonValue",
-          "default": null,
-          "description": "Filter value or threshold."
+          "description": "Optional edge `role` alias when referencing a role-played dimension dataset.",
+          "title": "Role"
         }
       },
       "required": [
-        "as"
+        "node_id",
+        "column"
       ],
-      "title": "ColumnUsage",
+      "title": "ColumnReference",
       "type": "object"
     },
-    "Comparison": {
+    "CteGrain": {
       "additionalProperties": true,
-      "description": "Two or more anchors compared on shared columns rather than joined to each other.",
+      "description": "Row grain declaration for a CTE (or `final`) in `transformation.sql`.",
       "properties": {
-        "anchors": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 2,
-          "title": "Anchors",
-          "type": "array"
-        },
-        "comparison": {
-          "enum": [
-            "coverage",
-            "difference",
-            "co_occurrence"
-          ],
-          "title": "Comparison",
+        "cte": {
+          "description": "CTE name or `final`.",
+          "minLength": 1,
+          "title": "Cte",
           "type": "string"
         },
-        "shared_columns": {
-          "items": {
-            "$ref": "#/$defs/ColumnReference"
-          },
-          "minItems": 1,
-          "title": "Shared Columns",
-          "type": "array"
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "keys": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "unknown",
+              "type": "string"
+            }
+          ],
+          "description": "Row-identifying key columns (`[]` for 1-row scalar total, `\"unknown\"` when unverified).",
+          "title": "Keys"
         }
       },
       "required": [
-        "anchors",
-        "shared_columns",
-        "comparison"
+        "cte",
+        "keys"
       ],
-      "title": "Comparison",
+      "title": "CteGrain",
       "type": "object"
     },
     "Dataset": {
       "additionalProperties": true,
-      "description": "One graph dataset record, as a graph service response presents it.",
+      "description": "One realizing dataset record with mandatory catalog grain (or explicit `\"unknown\"`).",
       "properties": {
         "accessor": {
           "$ref": "#/$defs/Accessor"
@@ -252,22 +245,6 @@
           ],
           "default": null
         },
-        "edge_groups": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/EdgeGroup"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Selected directed edges leaving this dataset.",
-          "title": "Edge Groups"
-        },
         "entity_definitions": {
           "anyOf": [
             {
@@ -294,12 +271,9 @@
             {
               "const": "unknown",
               "type": "string"
-            },
-            {
-              "type": "null"
             }
           ],
-          "default": null,
+          "description": "Verbatim catalog grain object (`{description, components}`) or explicit `\"unknown\"`.",
           "title": "Grain"
         },
         "node_id": {
@@ -311,22 +285,6 @@
           "minLength": 1,
           "title": "Qualified Name",
           "type": "string"
-        },
-        "stats": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Reserved for statistics once the graph serves them.",
-          "title": "Stats"
         },
         "unknown_fields": {
           "anyOf": [
@@ -358,30 +316,16 @@
       "required": [
         "node_id",
         "qualified_name",
-        "accessor"
+        "accessor",
+        "grain"
       ],
       "title": "Dataset",
       "type": "object"
     },
     "DatasetUsage": {
       "additionalProperties": true,
-      "description": "Agent reasoning about one dataset.",
+      "description": "Catalog-level role reasoning about one dataset.",
       "properties": {
-        "columns": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/ColumnUsage"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Columns"
-        },
         "note": {
           "anyOf": [
             {
@@ -399,7 +343,8 @@
             {
               "enum": [
                 "anchor",
-                "grouping",
+                "detail",
+                "dimension",
                 "filter",
                 "bridge"
               ],
@@ -477,47 +422,174 @@
       "title": "Descriptor",
       "type": "object"
     },
-    "EdgeGroup": {
+    "DirectedEdge": {
       "additionalProperties": true,
+      "description": "One concrete directed relationship between two entity definitions of the same logical entity.",
       "properties": {
-        "entity_definitions": {
+        "annotation": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotation"
+        },
+        "edge_id": {
+          "description": "Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug when YAML-only).",
+          "minLength": 1,
+          "title": "Edge Id",
+          "type": "string"
+        },
+        "from_columns": {
           "items": {
-            "$ref": "#/$defs/GroupDefinition"
+            "type": "string"
           },
           "minItems": 1,
-          "title": "Entity Definitions",
+          "title": "From Columns",
           "type": "array"
+        },
+        "from_definition_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Snapshot-local ID (`D<n>`) of the start definition (required in live graph sessions).",
+          "title": "From Definition Id"
+        },
+        "from_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Description"
+        },
+        "from_node_id": {
+          "minLength": 1,
+          "title": "From Node Id",
+          "type": "string"
         },
         "identity_id": {
           "minLength": 1,
           "title": "Identity Id",
           "type": "string"
+        },
+        "match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "multiplicity": {
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "reverse_match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "reverse_multiplicity": {
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "to_columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "To Columns",
+          "type": "array"
+        },
+        "to_definition_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional snapshot-local ID (`D<n>`) of the end definition.",
+          "title": "To Definition Id"
+        },
+        "to_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Description"
+        },
+        "to_node_id": {
+          "minLength": 1,
+          "title": "To Node Id",
+          "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EdgeUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
+        "edge_id",
         "identity_id",
-        "entity_definitions"
+        "from_node_id",
+        "from_columns",
+        "to_node_id",
+        "to_columns",
+        "multiplicity",
+        "match_existence",
+        "reverse_multiplicity",
+        "reverse_match_existence"
       ],
-      "title": "EdgeGroup",
+      "title": "DirectedEdge",
       "type": "object"
     },
     "EdgeReference": {
       "additionalProperties": true,
       "properties": {
-        "definition_id": {
-          "description": "The `id` of the entity definition the directed edge leaves.",
-          "minLength": 1,
-          "title": "Definition Id",
-          "type": "string"
-        },
         "edge_id": {
           "minLength": 1,
           "title": "Edge Id",
           "type": "string"
+        },
+        "from_definition_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional `id` (`D<n>`) of the entity definition the directed edge leaves.",
+          "title": "From Definition Id"
         }
       },
       "required": [
-        "definition_id",
         "edge_id"
       ],
       "title": "EdgeReference",
@@ -525,37 +597,8 @@
     },
     "EdgeUsage": {
       "additionalProperties": true,
-      "description": "Agent reasoning about one directed edge.",
+      "description": "Catalog/role disambiguation note for one directed edge (SQL join type & aggregation live in Layer 3).",
       "properties": {
-        "aggregate_before_join": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Aggregate the end to the start's grain before combining.",
-          "title": "Aggregate Before Join"
-        },
-        "keep": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Start or end node_id values whose unmatched rows must survive.",
-          "title": "Keep"
-        },
         "note": {
           "anyOf": [
             {
@@ -567,6 +610,19 @@
           ],
           "default": null,
           "title": "Note"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional alias/role for role-played dimensions or self-joins (e.g. `from_fiscal_year`).",
+          "title": "Role"
         }
       },
       "title": "EdgeUsage",
@@ -611,22 +667,6 @@
           "default": null,
           "title": "Description"
         },
-        "description_source": {
-          "anyOf": [
-            {
-              "enum": [
-                "entity",
-                "column"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Description Source"
-        },
         "effective_description": {
           "anyOf": [
             {
@@ -654,21 +694,6 @@
           "default": null,
           "title": "Entity Expression"
         },
-        "entity_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Entity Metadata"
-        },
         "entity_universe": {
           "anyOf": [
             {
@@ -690,7 +715,7 @@
             }
           ],
           "default": null,
-          "description": "The entity definition's snapshot-local ID.",
+          "description": "The entity definition's snapshot-local ID (`D<n>`).",
           "title": "Id"
         },
         "identity_id": {
@@ -764,8 +789,23 @@
     },
     "Gap": {
       "additionalProperties": true,
-      "description": "Knowledge the objective needs that the graph cannot connect or supply.",
+      "description": "Knowledge the objective needs that the catalog cannot connect or supply.",
       "properties": {
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ColumnReference"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
+        },
         "datasets": {
           "anyOf": [
             {
@@ -800,6 +840,72 @@
           ],
           "default": null,
           "title": "Edges"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing_link",
+                "missing_concept",
+                "polymorphic_link",
+                "metadata_unknown",
+                "domain_unknown",
+                "ambiguous_requirement"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "logical_entities": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Logical Entities"
+        },
+        "logical_links": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/LogicalLinkReference"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Logical Links"
+        },
+        "related_catalog_datasets": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Catalog `node_id`s mentioned as gap context without including them in `physical.datasets`.",
+          "title": "Related Catalog Datasets"
         }
       },
       "required": [
@@ -827,61 +933,449 @@
       "title": "GraphInfo",
       "type": "object"
     },
-    "GroupDefinition": {
+    "JoinProof": {
       "additionalProperties": true,
-      "description": "One entity definition of an edge group, with its selected directed edges.",
+      "description": "Catalog-grounded justification for one JOIN inside `transformation.sql`.",
       "properties": {
-        "dataset_columns": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Dataset Columns",
-          "type": "array"
-        },
-        "edges": {
-          "description": "Directed-edge arrays at the positions the document's `edge_fields` names.",
-          "items": {
-            "items": {
-              "$ref": "#/$defs/JsonValue"
-            },
-            "type": "array"
-          },
-          "title": "Edges",
-          "type": "array"
-        },
-        "id": {
-          "description": "The entity definition's snapshot-local ID.",
-          "minLength": 1,
-          "title": "Id",
-          "type": "string"
-        },
-        "usage": {
+        "columns": {
           "anyOf": [
             {
-              "additionalProperties": {
-                "$ref": "#/$defs/EdgeUsage"
+              "items": {
+                "type": "string"
               },
-              "type": "object"
+              "type": "array"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Agent reasoning per directed edge, keyed by `edge_id`.",
-          "title": "Usage"
+          "description": "Columns participating in the join/guard/range predicate.",
+          "title": "Columns"
+        },
+        "cte": {
+          "description": "CTE name (or `final`) containing this JOIN.",
+          "minLength": 1,
+          "title": "Cte",
+          "type": "string"
+        },
+        "edge_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when `proof == 'direct_edge'`; must match a Layer-2 `physical.edges[].edge_id`.",
+          "title": "Edge Id"
+        },
+        "identity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when `proof == 'conformed_identity'`; both joined datasets must define this entity in Layer 2.",
+          "title": "Identity Id"
+        },
+        "left": {
+          "description": "Left table or CTE alias in the JOIN.",
+          "minLength": 1,
+          "title": "Left",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "proof": {
+          "description": "Closed proof tag: `direct_edge`, `conformed_identity`, `polymorphic_guard`, or `domain_range`.",
+          "enum": [
+            "direct_edge",
+            "conformed_identity",
+            "polymorphic_guard",
+            "domain_range"
+          ],
+          "title": "Proof",
+          "type": "string"
+        },
+        "right": {
+          "description": "Right table or CTE alias in the JOIN.",
+          "minLength": 1,
+          "title": "Right",
+          "type": "string"
         }
       },
       "required": [
-        "id",
-        "dataset_columns",
-        "edges"
+        "cte",
+        "left",
+        "right",
+        "proof"
       ],
-      "title": "GroupDefinition",
+      "title": "JoinProof",
       "type": "object"
     },
     "JsonValue": {},
+    "LogicalEntity": {
+      "additionalProperties": true,
+      "description": "One business-term logical entity selected for the objective.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "identity_id": {
+          "minLength": 1,
+          "title": "Identity Id",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "synonyms": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Synonyms"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogicalEntityUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "identity_id",
+        "name"
+      ],
+      "title": "LogicalEntity",
+      "type": "object"
+    },
+    "LogicalEntityUsage": {
+      "additionalProperties": true,
+      "description": "Business-level reasoning about one logical entity (no physical table/column names).",
+      "properties": {
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "subject",
+                "detail",
+                "dimension",
+                "filter",
+                "bridge"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        }
+      },
+      "title": "LogicalEntityUsage",
+      "type": "object"
+    },
+    "LogicalLayer": {
+      "additionalProperties": true,
+      "description": "Business-term logical entities and their entity links.",
+      "properties": {
+        "entities": {
+          "items": {
+            "$ref": "#/$defs/LogicalEntity"
+          },
+          "title": "Entities",
+          "type": "array"
+        },
+        "links": {
+          "items": {
+            "$ref": "#/$defs/LogicalLink"
+          },
+          "title": "Links",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entities",
+        "links"
+      ],
+      "title": "LogicalLayer",
+      "type": "object"
+    },
+    "LogicalLink": {
+      "additionalProperties": true,
+      "description": "One directed business-layer link between two logical entities.",
+      "properties": {
+        "common_dataset_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Common Dataset Count"
+        },
+        "from_identity_id": {
+          "minLength": 1,
+          "title": "From Identity Id",
+          "type": "string"
+        },
+        "match_existences": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MatchExistence"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Match Existences"
+        },
+        "multiplicities": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Multiplicity"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Multiplicities"
+        },
+        "realizing_node_ids": {
+          "description": "Selected `physical.datasets` node IDs realizing this link; empty `[]` if unmapped.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Realizing Node Ids",
+          "type": "array"
+        },
+        "stated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatedLinkClaims"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to_identity_id": {
+          "minLength": 1,
+          "title": "To Identity Id",
+          "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogicalLinkUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "from_identity_id",
+        "to_identity_id",
+        "realizing_node_ids"
+      ],
+      "title": "LogicalLink",
+      "type": "object"
+    },
+    "LogicalLinkReference": {
+      "additionalProperties": true,
+      "properties": {
+        "from_identity_id": {
+          "minLength": 1,
+          "title": "From Identity Id",
+          "type": "string"
+        },
+        "to_identity_id": {
+          "minLength": 1,
+          "title": "To Identity Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_identity_id",
+        "to_identity_id"
+      ],
+      "title": "LogicalLinkReference",
+      "type": "object"
+    },
+    "LogicalLinkUsage": {
+      "additionalProperties": true,
+      "description": "Business-level reasoning about one logical entity link.",
+      "properties": {
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "LogicalLinkUsage",
+      "type": "object"
+    },
+    "MatchExistence": {
+      "enum": [
+        "always",
+        "optional",
+        "unknown"
+      ],
+      "title": "MatchExistence",
+      "type": "string"
+    },
+    "Multiplicity": {
+      "enum": [
+        "1:1",
+        "1:many",
+        "many:1",
+        "many:many",
+        "unknown"
+      ],
+      "title": "Multiplicity",
+      "type": "string"
+    },
+    "ParamBinding": {
+      "additionalProperties": true,
+      "description": "Declaration for a `:param` bind placeholder used in `transformation.sql`.",
+      "properties": {
+        "gap_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Top-level `gaps` key documenting a `domain_unknown` when exact catalog codes are absent.",
+          "title": "Gap Id"
+        },
+        "meaning": {
+          "description": "Business meaning of the runtime or unbound domain value.",
+          "minLength": 1,
+          "title": "Meaning",
+          "type": "string"
+        },
+        "param": {
+          "description": "Parameter name (with or without leading `:`).",
+          "minLength": 1,
+          "title": "Param",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "meaning"
+      ],
+      "title": "ParamBinding",
+      "type": "object"
+    },
+    "PhysicalLayer": {
+      "additionalProperties": true,
+      "description": "Pure catalog-grounded datasets (with mandatory grain) and concrete directed edges.",
+      "properties": {
+        "datasets": {
+          "items": {
+            "$ref": "#/$defs/Dataset"
+          },
+          "title": "Datasets",
+          "type": "array"
+        },
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/DirectedEdge"
+          },
+          "title": "Edges",
+          "type": "array"
+        }
+      },
+      "required": [
+        "datasets",
+        "edges"
+      ],
+      "title": "PhysicalLayer",
+      "type": "object"
+    },
     "Snapshot": {
       "additionalProperties": true,
       "properties": {
@@ -904,42 +1398,167 @@
       ],
       "title": "Snapshot",
       "type": "object"
+    },
+    "StatedLinkClaims": {
+      "additionalProperties": true,
+      "description": "Stated cross-entity relationship (`X<n>`) read in the link's direction of travel.",
+      "properties": {
+        "descriptions": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Descriptions",
+          "type": "array"
+        },
+        "id": {
+          "description": "Snapshot-local cross-entity relationship ID (`X<n>`).",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "multiplicity": {
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "reverse_match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "unknown_fields": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unknown Fields"
+        }
+      },
+      "required": [
+        "id",
+        "descriptions",
+        "multiplicity",
+        "match_existence",
+        "reverse_match_existence"
+      ],
+      "title": "StatedLinkClaims",
+      "type": "object"
+    },
+    "TransformationLayer": {
+      "additionalProperties": true,
+      "description": "Layer 3: proof-tagged dialect-neutral ANSI SQL CTEs closed strictly over Layers 1 & 2.",
+      "properties": {
+        "cte_grains": {
+          "description": "Explicit row grain on grain-establishing or grain-changing CTEs.",
+          "items": {
+            "$ref": "#/$defs/CteGrain"
+          },
+          "title": "Cte Grains",
+          "type": "array"
+        },
+        "join_proofs": {
+          "description": "Catalog proof record for every JOIN in `sql` (except CROSS JOIN against scalar totals).",
+          "items": {
+            "$ref": "#/$defs/JoinProof"
+          },
+          "title": "Join Proofs",
+          "type": "array"
+        },
+        "outputs": {
+          "description": "One or more named analytical outputs (supports multi-grain questions).",
+          "items": {
+            "$ref": "#/$defs/TransformationOutput"
+          },
+          "minItems": 1,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "param_bindings": {
+          "description": "Binding declaration for every `:param` placeholder in `sql`.",
+          "items": {
+            "$ref": "#/$defs/ParamBinding"
+          },
+          "title": "Param Bindings",
+          "type": "array"
+        },
+        "sql": {
+          "description": "Dialect-neutral ANSI SQL query using WITH CTEs. Reference Layer-2 datasets by short table name or qualified_name, and represent unknown domain literals as `:param` placeholders.",
+          "minLength": 1,
+          "title": "Sql",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sql",
+        "outputs"
+      ],
+      "title": "TransformationLayer",
+      "type": "object"
+    },
+    "TransformationOutput": {
+      "additionalProperties": true,
+      "description": "One named analytical output produced by `transformation.sql` (supports multi-grain objectives).",
+      "properties": {
+        "cte": {
+          "description": "CTE name (or `final`) producing this output.",
+          "minLength": 1,
+          "title": "Cte",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "grain": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "unknown",
+              "type": "string"
+            }
+          ],
+          "description": "Output row grain keys (`[]` for scalar total, `\"unknown\"` if unknown).",
+          "title": "Grain"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cte",
+        "grain"
+      ],
+      "title": "TransformationOutput",
+      "type": "object"
     }
   },
   "additionalProperties": true,
-  "description": "The graph datasets and directed edges that serve one objective.",
+  "description": "Three-layer Abstract Knowledge Graph (logical + physical + transformation) serving one analytical objective.",
   "properties": {
-    "comparisons": {
-      "anyOf": [
-        {
-          "additionalProperties": {
-            "$ref": "#/$defs/Comparison"
-          },
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Comparisons"
-    },
-    "datasets": {
-      "items": {
-        "$ref": "#/$defs/Dataset"
-      },
-      "title": "Datasets",
-      "type": "array"
-    },
-    "edge_fields": {
-      "description": "Names of the directed-edge array positions.",
-      "items": {
-        "type": "string"
-      },
-      "minItems": 2,
-      "title": "Edge Fields",
-      "type": "array"
-    },
     "gaps": {
       "anyOf": [
         {
@@ -966,6 +1585,9 @@
       ],
       "default": null
     },
+    "logical": {
+      "$ref": "#/$defs/LogicalLayer"
+    },
     "objective": {
       "anyOf": [
         {
@@ -978,9 +1600,20 @@
       "default": null,
       "title": "Objective"
     },
+    "physical": {
+      "$ref": "#/$defs/PhysicalLayer"
+    },
     "question": {
       "minLength": 1,
       "title": "Question",
+      "type": "string"
+    },
+    "resolution": {
+      "enum": [
+        "resolved",
+        "unresolved"
+      ],
+      "title": "Resolution",
       "type": "string"
     },
     "status": {
@@ -990,13 +1623,41 @@
       ],
       "title": "Status",
       "type": "string"
+    },
+    "transformation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TransformationLayer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "unresolved_reasons": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Required (`minItems: 1`) when `resolution == 'unresolved'`. Flexible natural-language justifications citing supporting Layer 1/2 evidence, gaps, or blocking unknowns.",
+      "title": "Unresolved Reasons"
     }
   },
   "required": [
     "status",
+    "resolution",
     "question",
-    "edge_fields",
-    "datasets"
+    "logical",
+    "physical"
   ],
   "title": "AkgDocument",
   "type": "object"

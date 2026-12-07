@@ -1,29 +1,40 @@
-"""AKG document model, format 3.
+"""Three-layer Abstract Knowledge Graph (AKG) document model (Schema v2 — pilot).
 
-An AKG holds the graph datasets that serve one objective, each in the shape of the graph service
-response it was concluded from: the dataset record without the fields that describe only a
-response, with the selected columns, and with the selected directed edges in `edge_groups` as
-directed-edge arrays named by the document's `edge_fields`. The agent's reasoning sits beside
-them in `usage`, `comparisons`, and `gaps`. Every model accepts unknown keys; `check` reports
-them without rejecting the document.
+An AKG represents the evidence chain and transformation blueprint for one analytical objective across
+three explicit layers:
+1. ``logical`` — business-term logical entities (``identity_id``) and entity links (derived
+   common-dataset links and/or stated cross-entity relationships ``X<n>``), each naming the
+   selected ``realizing_node_ids`` that materialize it in the dataset layer.
+2. ``physical`` — pure catalog-grounded datasets (with required ``grain``, catalog columns, and
+   ``entity_definitions``) and concrete directed edges between entity definitions (``edge_id``).
+3. ``transformation`` — proof-tagged dialect-neutral ANSI SQL ``WITH`` CTEs (validated with
+   ``sqlglot``) paired with ``join_proofs``, ``param_bindings``, ``cte_grains``, and ``outputs``.
+
+Top-level ``resolution`` (``"resolved" | "unresolved"``) is orthogonal to validation ``status``
+(``"draft" | "final"``). When ``resolution == "unresolved"``, ``transformation`` is forbidden and
+``unresolved_reasons`` (one or more flexible natural-language statements) is required.
 """
 
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from data_ontology_graph.model.enums import EntityUniverse
+from data_ontology_graph.model.enums import EntityUniverse, MatchExistence, Multiplicity
 
 
-EDGE_FIELDS = (
-    "edge", "multiplicity", "match_existence", "reverse_multiplicity", "reverse_match_existence",
-    "from_description", "to_description", "edge_id",
-)
-"""The `standard` directed-edge positions an AKG records (system design 2.4.1)."""
 Status = Literal["draft", "final"]
-Role = Literal["anchor", "grouping", "filter", "bridge"]
-ColumnUse = Literal["measure", "count", "group", "filter", "time", "absence", "join_only", "output"]
-ComparisonKind = Literal["coverage", "difference", "co_occurrence"]
+Resolution = Literal["resolved", "unresolved"]
+LogicalRole = Literal["subject", "detail", "dimension", "filter", "bridge"]
+DatasetRole = Literal["anchor", "detail", "dimension", "filter", "bridge"]
+JoinProofKind = Literal["direct_edge", "conformed_identity", "polymorphic_guard", "domain_range"]
+GapKind = Literal[
+    "missing_link",
+    "missing_concept",
+    "polymorphic_link",
+    "metadata_unknown",
+    "domain_unknown",
+    "ambiguous_requirement",
+]
 
 
 class OpenModel(BaseModel):
@@ -39,6 +50,62 @@ class GraphInfo(OpenModel):
     snapshot: Snapshot | None = Field(
         default=None, description="The served snapshot, as `graph.snapshot_info` returns it."
     )
+
+
+class LogicalEntityUsage(OpenModel):
+    """Business-level reasoning about one logical entity (no physical table/column names)."""
+
+    role: LogicalRole | None = None
+    note: str | None = None
+
+
+class LogicalEntity(OpenModel):
+    """One business-term logical entity selected for the objective."""
+
+    identity_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    description: str | None = None
+    synonyms: list[str] | None = None
+    usage: LogicalEntityUsage | None = None
+
+
+class StatedLinkClaims(OpenModel):
+    """Stated cross-entity relationship (`X<n>`) read in the link's direction of travel."""
+
+    id: str = Field(min_length=1, description="Snapshot-local cross-entity relationship ID (`X<n>`).")
+    descriptions: list[str] = Field(min_length=1)
+    multiplicity: Multiplicity
+    match_existence: MatchExistence
+    reverse_match_existence: MatchExistence
+    unknown_fields: list[str] | None = None
+
+
+class LogicalLinkUsage(OpenModel):
+    """Business-level reasoning about one logical entity link."""
+
+    note: str | None = None
+
+
+class LogicalLink(OpenModel):
+    """One directed business-layer link between two logical entities."""
+
+    from_identity_id: str = Field(min_length=1)
+    to_identity_id: str = Field(min_length=1)
+    multiplicities: list[Multiplicity] | None = None
+    match_existences: list[MatchExistence] | None = None
+    common_dataset_count: int | None = Field(default=None, ge=0)
+    stated: StatedLinkClaims | None = None
+    realizing_node_ids: list[str] = Field(
+        description="Selected `physical.datasets` node IDs realizing this link; empty `[]` if unmapped."
+    )
+    usage: LogicalLinkUsage | None = None
+
+
+class LogicalLayer(OpenModel):
+    """Business-term logical entities and their entity links."""
+
+    entities: list[LogicalEntity]
+    links: list[LogicalLink]
 
 
 class Accessor(OpenModel):
@@ -58,15 +125,18 @@ class Descriptor(OpenModel):
 
 
 class Column(OpenModel):
-    id: str | None = Field(default=None, description="The column's snapshot-local ID.")
+    """One catalog-grounded column selected for the objective (SQL usage belongs in Layer 3)."""
+
+    id: str | None = Field(default=None, description="The column's snapshot-local ID (`C<n>`).")
     name: str = Field(min_length=1)
     description: str | None = None
     value_description: str | None = None
     synonyms: list[str] | None = None
+    note: str | None = None
 
 
 class EntityDefinition(OpenModel):
-    id: str | None = Field(default=None, description="The entity definition's snapshot-local ID.")
+    id: str | None = Field(default=None, description="The entity definition's snapshot-local ID (`D<n>`).")
     identity_id: str = Field(min_length=1)
     dataset_columns: list[str] = Field(min_length=1)
     entity_universe: EntityUniverse | None = None
@@ -74,80 +144,175 @@ class EntityDefinition(OpenModel):
     total: bool | Literal["unknown"] | None = None
     conforms: bool | Literal["unknown"] | None = None
     entity_expression: list[str] | None = None
-    entity_metadata: dict[str, JsonValue] | None = None
     description: str | None = None
     effective_description: str | None = None
-    description_source: Literal["entity", "column"] | None = None
     unknown_fields: list[str] | None = None
 
 
-class EdgeUsage(OpenModel):
-    """Agent reasoning about one directed edge."""
-
-    keep: list[str] | None = Field(
-        default=None, description="Start or end node_id values whose unmatched rows must survive."
-    )
-    aggregate_before_join: bool | None = Field(
-        default=None, description="Aggregate the end to the start's grain before combining."
-    )
-    note: str | None = None
-
-
-class GroupDefinition(OpenModel):
-    """One entity definition of an edge group, with its selected directed edges."""
-
-    id: str = Field(min_length=1, description="The entity definition's snapshot-local ID.")
-    dataset_columns: list[str] = Field(min_length=1)
-    edges: list[list[JsonValue]] = Field(
-        description="Directed-edge arrays at the positions the document's `edge_fields` names."
-    )
-    usage: dict[str, EdgeUsage] | None = Field(
-        default=None, description="Agent reasoning per directed edge, keyed by `edge_id`."
-    )
-
-
-class EdgeGroup(OpenModel):
-    identity_id: str = Field(min_length=1)
-    entity_definitions: list[GroupDefinition] = Field(min_length=1)
-
-
-class ColumnUsage(OpenModel):
-    as_: ColumnUse = Field(alias="as")
-    value: JsonValue = Field(default=None, description="Filter value or threshold.")
-    note: str | None = None
-
-
 class DatasetUsage(OpenModel):
-    """Agent reasoning about one dataset."""
+    """Catalog-level role reasoning about one dataset."""
 
-    role: Role | None = None
-    columns: dict[str, ColumnUsage] | None = None
+    role: DatasetRole | None = None
     note: str | None = None
 
 
 class Dataset(OpenModel):
-    """One graph dataset record, as a graph service response presents it."""
+    """One realizing dataset record with mandatory catalog grain (or explicit `"unknown"`)."""
 
     node_id: str = Field(min_length=1)
     qualified_name: str = Field(min_length=1)
     accessor: Accessor
-    grain: dict[str, JsonValue] | Literal["unknown"] | None = None
+    grain: dict[str, JsonValue] | Literal["unknown"] = Field(
+        description="Verbatim catalog grain object (`{description, components}`) or explicit `\"unknown\"`."
+    )
     descriptor: Descriptor | None = None
     unknown_fields: list[str] | None = None
     columns: list[Column] | None = None
     entity_definitions: list[EntityDefinition] | None = None
-    stats: dict[str, JsonValue] | None = Field(
-        default=None, description="Reserved for statistics once the graph serves them."
-    )
     usage: DatasetUsage | None = None
-    edge_groups: list[EdgeGroup] | None = Field(
-        default=None, description="Selected directed edges leaving this dataset."
+
+
+class EdgeUsage(OpenModel):
+    """Catalog/role disambiguation note for one directed edge (SQL join type & aggregation live in Layer 3)."""
+
+    role: str | None = Field(
+        default=None,
+        description="Optional alias/role for role-played dimensions or self-joins (e.g. `from_fiscal_year`).",
     )
+    note: str | None = None
+
+
+class DirectedEdge(OpenModel):
+    """One concrete directed relationship between two entity definitions of the same logical entity."""
+
+    edge_id: str = Field(
+        min_length=1,
+        description="Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug when YAML-only).",
+    )
+    identity_id: str = Field(min_length=1)
+    from_node_id: str = Field(min_length=1)
+    from_definition_id: str | None = Field(
+        default=None,
+        description="Snapshot-local ID (`D<n>`) of the start definition (required in live graph sessions).",
+    )
+    from_columns: list[str] = Field(min_length=1)
+    to_node_id: str = Field(min_length=1)
+    to_definition_id: str | None = Field(
+        default=None, description="Optional snapshot-local ID (`D<n>`) of the end definition."
+    )
+    to_columns: list[str] = Field(min_length=1)
+    multiplicity: Multiplicity
+    match_existence: MatchExistence
+    reverse_multiplicity: Multiplicity
+    reverse_match_existence: MatchExistence
+    from_description: str | None = None
+    to_description: str | None = None
+    annotation: dict[str, JsonValue] | None = None
+    usage: EdgeUsage | None = None
+
+
+class PhysicalLayer(OpenModel):
+    """Pure catalog-grounded datasets (with mandatory grain) and concrete directed edges."""
+
+    datasets: list[Dataset]
+    edges: list[DirectedEdge]
+
+
+class JoinProof(OpenModel):
+    """Catalog-grounded justification for one JOIN inside `transformation.sql`."""
+
+    cte: str = Field(min_length=1, description="CTE name (or `final`) containing this JOIN.")
+    left: str = Field(min_length=1, description="Left table or CTE alias in the JOIN.")
+    right: str = Field(min_length=1, description="Right table or CTE alias in the JOIN.")
+    proof: JoinProofKind = Field(
+        description=(
+            "Closed proof tag: `direct_edge`, `conformed_identity`, `polymorphic_guard`, or `domain_range`."
+        )
+    )
+    edge_id: str | None = Field(
+        default=None,
+        description="Required when `proof == 'direct_edge'`; must match a Layer-2 `physical.edges[].edge_id`.",
+    )
+    identity_id: str | None = Field(
+        default=None,
+        description="Required when `proof == 'conformed_identity'`; both joined datasets must define this entity in Layer 2.",
+    )
+    columns: list[str] | None = Field(
+        default=None,
+        description="Columns participating in the join/guard/range predicate.",
+    )
+    note: str | None = None
+
+
+class ParamBinding(OpenModel):
+    """Declaration for a `:param` bind placeholder used in `transformation.sql`."""
+
+    param: str = Field(min_length=1, description="Parameter name (with or without leading `:`).")
+    meaning: str = Field(min_length=1, description="Business meaning of the runtime or unbound domain value.")
+    gap_id: str | None = Field(
+        default=None,
+        description="Top-level `gaps` key documenting a `domain_unknown` when exact catalog codes are absent.",
+    )
+
+
+class CteGrain(OpenModel):
+    """Row grain declaration for a CTE (or `final`) in `transformation.sql`."""
+
+    cte: str = Field(min_length=1, description="CTE name or `final`.")
+    keys: list[str] | Literal["unknown"] = Field(
+        description="Row-identifying key columns (`[]` for 1-row scalar total, `\"unknown\"` when unverified)."
+    )
+    description: str | None = None
+
+
+class TransformationOutput(OpenModel):
+    """One named analytical output produced by `transformation.sql` (supports multi-grain objectives)."""
+
+    name: str = Field(min_length=1)
+    cte: str = Field(min_length=1, description="CTE name (or `final`) producing this output.")
+    grain: list[str] | Literal["unknown"] = Field(
+        description="Output row grain keys (`[]` for scalar total, `\"unknown\"` if unknown)."
+    )
+    description: str | None = None
+
+
+class TransformationLayer(OpenModel):
+    """Layer 3: proof-tagged dialect-neutral ANSI SQL CTEs closed strictly over Layers 1 & 2."""
+
+    sql: str = Field(
+        min_length=1,
+        description=(
+            "Dialect-neutral ANSI SQL query using WITH CTEs. Reference Layer-2 datasets by short "
+            "table name or qualified_name, and represent unknown domain literals as `:param` placeholders."
+        ),
+    )
+    join_proofs: list[JoinProof] = Field(
+        default_factory=list,
+        description="Catalog proof record for every JOIN in `sql` (except CROSS JOIN against scalar totals).",
+    )
+    param_bindings: list[ParamBinding] = Field(
+        default_factory=list,
+        description="Binding declaration for every `:param` placeholder in `sql`.",
+    )
+    cte_grains: list[CteGrain] = Field(
+        default_factory=list,
+        description="Explicit row grain on grain-establishing or grain-changing CTEs.",
+    )
+    outputs: list[TransformationOutput] = Field(
+        min_length=1,
+        description="One or more named analytical outputs (supports multi-grain questions).",
+    )
+
+
+class LogicalLinkReference(OpenModel):
+    from_identity_id: str = Field(min_length=1)
+    to_identity_id: str = Field(min_length=1)
 
 
 class EdgeReference(OpenModel):
-    definition_id: str = Field(
-        min_length=1, description="The `id` of the entity definition the directed edge leaves."
+    from_definition_id: str | None = Field(
+        default=None,
+        description="Optional `id` (`D<n>`) of the entity definition the directed edge leaves.",
     )
     edge_id: str = Field(min_length=1)
 
@@ -155,34 +320,44 @@ class EdgeReference(OpenModel):
 class ColumnReference(OpenModel):
     node_id: str = Field(min_length=1)
     column: str = Field(min_length=1)
-
-
-class Comparison(OpenModel):
-    """Two or more anchors compared on shared columns rather than joined to each other."""
-
-    anchors: list[str] = Field(min_length=2)
-    shared_columns: list[ColumnReference] = Field(min_length=1)
-    comparison: ComparisonKind
+    role: str | None = Field(
+        default=None,
+        description="Optional edge `role` alias when referencing a role-played dimension dataset.",
+    )
 
 
 class Gap(OpenModel):
-    """Knowledge the objective needs that the graph cannot connect or supply."""
+    """Knowledge the objective needs that the catalog cannot connect or supply."""
 
+    kind: GapKind | None = None
     description: str = Field(min_length=1)
+    logical_entities: list[str] | None = None
+    logical_links: list[LogicalLinkReference] | None = None
     datasets: list[str] | None = None
+    columns: list[ColumnReference] | None = None
     edges: list[EdgeReference] | None = None
+    related_catalog_datasets: list[str] | None = Field(
+        default=None,
+        description="Catalog `node_id`s mentioned as gap context without including them in `physical.datasets`.",
+    )
 
 
 class AkgDocument(OpenModel):
-    """The graph datasets and directed edges that serve one objective."""
+    """Three-layer Abstract Knowledge Graph (logical + physical + transformation) serving one analytical objective."""
 
     status: Status
+    resolution: Resolution
     question: str = Field(min_length=1)
     objective: str | None = None
     graph: GraphInfo | None = None
-    edge_fields: list[str] = Field(
-        min_length=2, description="Names of the directed-edge array positions."
+    logical: LogicalLayer
+    physical: PhysicalLayer
+    transformation: TransformationLayer | None = None
+    unresolved_reasons: list[str] | None = Field(
+        default=None,
+        description=(
+            "Required (`minItems: 1`) when `resolution == 'unresolved'`. Flexible natural-language "
+            "justifications citing supporting Layer 1/2 evidence, gaps, or blocking unknowns."
+        ),
     )
-    datasets: list[Dataset]
-    comparisons: dict[str, Comparison] | None = None
     gaps: dict[str, Gap] | None = None

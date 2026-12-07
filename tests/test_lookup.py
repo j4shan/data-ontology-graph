@@ -40,7 +40,7 @@ def test_snapshot_info_names_the_api_version_and_the_snapshot_build_second(lendi
     info = lending_service.snapshot_info().model_dump()
     assert set(info) == {"api_version", "version", "node_count", "entity_definition_count", "identity_count",
                          "entity_relationship_count"}
-    assert info["api_version"] == "6"
+    assert info["api_version"] == "1"
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", info["version"])
 
 
