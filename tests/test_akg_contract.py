@@ -48,7 +48,7 @@ def test_source_controlled_schema_matches_model() -> None:
 def test_schema_is_self_contained() -> None:
     text = json.dumps(akg_json_schema())
     assert "intermediary.schema.json" not in text
-    assert set(akg_json_schema()["required"]) == {"status", "question", "logical", "physical"}
+    assert set(akg_json_schema()["required"]) == {"status", "resolution", "question", "logical", "physical"}
 
 
 @pytest.mark.parametrize("name", VALID)
@@ -154,6 +154,7 @@ def test_stated_cross_entity_link_resolves_and_hiding_stated_is_caught() -> None
     impression = next(item for item in links if item["identity_id"] == "impression_identity")
     payload = {
         "status": "draft",
+        "resolution": "unresolved",
         "question": "How do clicks relate to served impressions?",
         "logical": {
             "entities": [
@@ -173,6 +174,7 @@ def test_stated_cross_entity_link_resolves_and_hiding_stated_is_caught() -> None
             ],
         },
         "physical": {"datasets": [], "edges": []},
+        "unresolved_reasons": ["Stated click-to-impression link has no realizing dataset in the catalog."],
     }
     source = ServiceSource(dispatcher_call(JsonRpcDispatcher(stated_service)))
     assert check_document(payload, final=True) == []
@@ -184,7 +186,7 @@ def test_stated_cross_entity_link_resolves_and_hiding_stated_is_caught() -> None
     ]
 
 
-@pytest.mark.parametrize("edge_id", ["D1-D8\n", "D1-D" + "9" * 5000, " D1-D8"])
+@pytest.mark.parametrize("edge_id", ["D10-D2", "D1-D8\n", "D1-D" + "9" * 5000, " D1-D8"])
 def test_a_malformed_edge_id_is_an_edge_key_finding(edge_id: str) -> None:
     payload = _payload("akg-single.json")
     payload["physical"]["edges"][0]["edge_id"] = edge_id
@@ -238,7 +240,7 @@ def test_cli_check_and_finalize(lending_socket: Path, tmp_path: Path, capsys) ->
 
 
 def test_finalize_refuses_dangling_reference(tmp_path: Path) -> None:
-    payload = _payload("akg-disjoint.json")
+    payload = _payload("akg-data-gap.json")
     payload["physical"]["datasets"] = [
         d for d in payload["physical"]["datasets"] if d["node_id"] != "sqlite:lending.region"
     ]
@@ -247,6 +249,50 @@ def test_finalize_refuses_dangling_reference(tmp_path: Path) -> None:
     assert main(["check", str(draft)]) == 0
     assert main(["finalize", str(draft), "--yaml", str(LENDING / "catalog.yaml")]) == 1
     assert json.loads(draft.read_text(encoding="utf-8"))["status"] == "draft"
+
+
+def test_transformation_sql_closure_and_unknown_safety_gates() -> None:
+    payload = _payload("akg-single.json")
+    # Unclosed column is rejected
+    bad_col = copy.deepcopy(payload)
+    bad_col["transformation"]["sql"] = "SELECT l.nonexistent FROM loan AS l"
+    bad_col["transformation"]["join_proofs"] = []
+    assert "unclosed_column" in {f.rule for f in check_document(bad_col)}
+
+    # Unbound :param is rejected; bound :param passes
+    param_doc = copy.deepcopy(payload)
+    param_doc["transformation"]["sql"] = (
+        "SELECT l.loan_id, a.account_id, r.region_id, r.region_name "
+        "FROM loan AS l "
+        "INNER JOIN account AS a ON l.account_id = a.account_id "
+        "INNER JOIN region AS r ON a.region_id = r.region_id "
+        "WHERE r.region_name = :target_region"
+    )
+    param_doc["transformation"]["join_proofs"] = [
+        {"cte": "final", "left": "l", "right": "a", "proof": "direct_edge", "edge_id": "D1-D8"},
+        {"cte": "final", "left": "a", "right": "r", "proof": "direct_edge", "edge_id": "D2-D10"},
+    ]
+    param_doc["transformation"]["cte_grains"] = [{"cte": "final", "keys": ["loan_id"]}]
+    assert "unbound_param" in {f.rule for f in check_document(param_doc)}
+    param_doc["transformation"]["param_bindings"] = [
+        {"param": ":target_region", "meaning": "Target region filter"}
+    ]
+    assert check_document(param_doc, final=True) == []
+
+    # Additive aggregation over unknown multiplicity is rejected
+    unk_mult = copy.deepcopy(payload)
+    unk_mult["physical"]["edges"][0]["multiplicity"] = "unknown"
+    assert "unknown_multiplicity_aggregation" in {f.rule for f in check_document(unk_mult)}
+
+    # Additive aggregation over unknown dataset grain is rejected
+    unk_grain = copy.deepcopy(payload)
+    unk_grain["physical"]["datasets"][0]["grain"] = "unknown"
+    assert "unknown_grain_aggregation" in {f.rule for f in check_document(unk_grain)}
+
+    # Unresolved document forbids transformation
+    bad_unres = copy.deepcopy(_payload("akg-data-gap.json"))
+    bad_unres["transformation"] = payload["transformation"]
+    assert "forbidden_transformation" in {f.rule for f in check_document(bad_unres)}
 
 
 def test_finalize_defaults_to_the_service_home_socket(

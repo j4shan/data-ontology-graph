@@ -1,15 +1,15 @@
 # Product requirements: graph API skill
 
-In the skill context, an abstract knowledge graph (AKG) is a two-layer cut of the data knowledge graph—linking business-term logical entities and entity links to their realizing datasets and concrete directed edges provided by the local service.
+In the skill context, an abstract knowledge graph (AKG) is a three-layer evidence and transformation blueprint—linking business-term logical entities and entity links (`logical`) to catalog-grounded datasets with mandatory grain and concrete directed edges (`physical`), and closing over them with proof-tagged dialect-neutral ANSI SQL CTEs (`transformation`) or an evidence-backed `unresolved` outcome.
 
 ## Purpose
 
 - **Tool discovery:** Document the graph service API and how to invoke it through the installed local CLI client.
-- **Analytical workflow:** Guide agents through two-layer discovery (logical layer to dataset layer), large-response context discipline, and two-layer AKG authoring.
+- **Analytical workflow:** Guide agents through a bounded two-phase iterative spiral workflow (`logical` and `physical` discovery in Pass 1 with short-circuit to `unresolved` on confirmed blockers; closed Layer-3 transformation synthesis in Pass 2 with bounded spiral refinement), large-response context discipline, and three-layer AKG authoring and validation.
 
 ## Non-goals
 
-The skill does not generate queries or translate an AKG into a query language.
+The skill does not execute SQL against source databases, read row-level source data, or supply data statistics.
 
 ## Tool and API access
 
@@ -31,7 +31,7 @@ The skill does not generate queries or translate an AKG into a query language.
 
 | ID | Clause |
 | --- | --- |
-| 3.1 | Follow a two-layer workflow: discover business entities and logical connectivity first (`search`, `get_entity_links`, `find_paths`), then resolve selected logical links to realizing datasets and concrete directed edges (`get_entity_definitions`, `get_dataset`, `get_dataset_edges`, `get_relationship`). |
-| 3.2 | Keep working context compact on large catalogs by preferring aggregated or essential views, using direct `get_relationship` lookups once endpoint definition IDs are known on high-fan-out datasets, and programmatically slicing stashed large responses from the CLI's summary pointer. |
+| 3.1 | Follow a bounded two-phase spiral workflow (`max_iterations = 2` default): in Pass 1, discover business entities and logical connectivity (`search`, `get_entity_links`, `find_paths` with ubiquitous-hub avoidance), then resolve realizing datasets with mandatory `grain` and concrete directed edges (`get_entity_definitions`, `get_dataset`, `get_dataset_edges`, `get_relationship`), short-circuiting directly to `resolution: "unresolved"` with `unresolved_reasons` and `gaps` if a blocking catalog absence or blocking `unknown` is confirmed; in Pass 2, synthesize the Layer-3 proof-tagged ANSI SQL CTEs strictly over Layers 1 and 2, backtracking once to Pass 1 if a missing catalog dependency is uncovered, and pruning unused Layer-2 columns on `resolved` AKGs. |
+| 3.2 | Keep working context compact on large catalogs by preferring aggregated or essential views, using direct `get_relationship` lookups once endpoint definition IDs are known on high-fan-out datasets, programmatically slicing stashed large responses from the CLI's summary pointer, and omitting optional descriptive metadata when not needed for disambiguation. |
 
 Note: the graph model has no statistics fields. The metadata category is covered in future product roadmap.

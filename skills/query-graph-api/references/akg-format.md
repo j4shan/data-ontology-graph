@@ -1,93 +1,82 @@
-# Two-Layer AKG Format (Schema v1)
+# Three-Layer AKG Format (Schema v2 — Pilot)
 
-The bundled [JSON Schema](akg.schema.json) defines the Abstract Knowledge Graph (AKG) contract. An AKG expresses the resolved data blueprint for one analytical objective across two linked layers:
+The bundled [JSON Schema](akg.schema.json) defines the Abstract Knowledge Graph (AKG v2) contract. An AKG expresses the evidence chain and transformation blueprint for one analytical objective across three linked layers:
 
 1. **`logical`** — business-term logical entities (`identity_id`) and directed entity links (common-dataset links and/or stated cross-entity relationships `X<n>`), linked to selected realizing datasets via `realizing_node_ids`.
-2. **`physical`** — realizing datasets (`node_id`, `accessor`, `grain`, selected `columns` with inline `usage`, and `entity_definitions`) and flat named directed edges (`edge_id`) between entity definitions.
+2. **`physical`** — pure catalog-grounded realizing datasets (`node_id`, `accessor`, **required `grain`**, selected `columns` with catalog metadata, and `entity_definitions`) and flat named directed edges (`edge_id`) between entity definitions. Zero SQL execution hints (`keep`, `aggregation`, `predicate`) live in Layer 2.
+3. **`transformation`** — proof-tagged, dialect-neutral ANSI SQL `WITH` CTEs (`sqlglot`-validated) closed strictly over Layers 1 & 2, paired with `join_proofs`, `param_bindings`, `cte_grains`, and `outputs`.
 
-An AKG may have disconnected components on either layer. The service currently supplies no data statistics.
+An AKG may have disconnected components on Layers 1 and 2. The graph service supplies no data statistics.
 
 ## Top-Level Document
 
 Required fields:
 - `status`: `"draft"` or `"final"` (author as `"draft"`; only graph-aware validation sets `"final"`).
+- `resolution`: `"resolved"` or `"unresolved"` (orthogonal to `status`).
+  - When `"resolved"`: `transformation` is **required** and `unresolved_reasons` must be omitted.
+  - When `"unresolved"`: `transformation` is **forbidden** (no partial DAG/SQL; keep verified partial evidence in Layers 1 & 2) and `unresolved_reasons` is **required** (`minItems: 1`).
 - `question`: nonempty string stating the original analytical question.
 - `logical`: `{entities: [...], links: [...]}` (both arrays required; may be `[]`).
 - `physical`: `{datasets: [...], edges: [...]}` (both arrays required; may be `[]`).
 
-Optional fields:
-- `objective`: concise restatement of the resolved analytical objective.
-- `graph.snapshot`: `{api_version, version}` from `graph.snapshot_info`. Under `--socket`, resolution verifies both `api_version` and `version`; under `--yaml`, it compares only `api_version`.
-- `comparisons`: keyed multi-anchor alignments (e.g., conformed-dimension comparison, date-range alignment, or conditional polymorphic comparison).
-- `gaps`: keyed data gaps (missing links, polymorphic links, metadata unknowns, domain unknowns, or ambiguous requirements).
+Optional / conditional fields:
+- `objective`: concise restatement of the analytical objective.
+- `graph.snapshot`: `{api_version, version}` from `graph.snapshot_info` (omit when authoring from raw YAML without a live service).
+- `transformation`: required when `resolution == "resolved"`, forbidden when `"unresolved"`.
+- `unresolved_reasons`: required (`string[]`, `minItems: 1`) when `resolution == "unresolved"`. Flexible natural-language justification statements explaining why the question cannot be validly answered from catalog evidence; may cite `gaps` keys, datasets, columns, edges, or blocking `unknown`s.
+- `gaps`: keyed data gaps (`missing_link`, `missing_concept`, `polymorphic_link`, `metadata_unknown`, `domain_unknown`, `ambiguous_requirement`).
 
 ## Minimalism & Layer-Hygiene Rules
 
-- **Keep notes layer-pure:** `logical.*.usage.note` describes **business semantics only** (no table names, column names, or `D<n>` IDs). Put SQL-level join, grain, filter, and disambiguation notes in `physical.*.usage.note` or `comparisons.*.note`.
-- **Omit empty/redundant fields:** Omit null fields, empty strings (`""`), empty lists/maps (`[]`, `{}`), `entity_expression` when it adds no transformation beyond `dataset_columns` (including bracket- or quote-wrapped forms such as `["[col]"]`), and `EntityDefinition.description` when identical to `effective_description`. Preserve verbatim subfields inside `grain` (such as `description: ""`). Omit `logical.entities[].description`/`synonyms` unless needed to disambiguate a business term.
-- **Audit every listed column:** Only include columns in `physical.datasets[].columns` that are used by the objective (each carrying its inline `usage`) or required as join keys. Unused PK columns cited only by `entity_definitions` or `grain` may be omitted from `columns`.
-- **Rejected alternative edges:** Never put rejected multi-role edges (for example, `to_payment_id` when `payment_id` is the intended join) into `physical.edges`. Cite the rejected `edge_id` in the chosen edge's `usage.note`.
-- **No spurious hub/cycle edges:** When `comparisons` aligns anchors on conformed dimensions, omit fact-to-fact hub edges (such as `company` connecting unrelated anchors) and reserve `purpose: "dimension_context"` for edges to dimension tables or non-compared context. Do not add optional cycle edges (such as linking a fact directly to a `fiscal_year` node already role-played as `from`/`to` bounds).
+- **Keep layers pure:**
+  - `logical.*.usage.note` describes **business semantics only** (no table names, column names, or `D<n>` IDs).
+  - `physical` contains **only catalog-verifiable evidence** (no SQL join types, pre-aggregation hints, or `WHERE` predicates—put all relational execution logic in Layer 3 `transformation`).
+- **Required `Dataset.grain`:** Every dataset in `physical.datasets[]` MUST include `grain` — either the verbatim catalog object (`{description, components}`) or explicit `"unknown"`.
+- **Dead-column pruning:** On `resolved` AKGs, only list columns in `physical.datasets[].columns` that are referenced by `transformation.sql`, `physical.edges`, or `grain`.
+- **No spurious hub/coincidence edges:** Never bridge unrelated facts through ubiquitous scoping/audit entities (`user`, `company`, `tenant`). Multi-fact drill-across belongs in Layer 3 `transformation` using `conformed_identity` + `domain_range` / `polymorphic_guard` proofs at an explicit conformed grain.
+- **Evidence-backed `unresolved` is a high-quality answer:** Never fabricate an unbacked join, guess across a missing link, or sum across a `multiplicity: "unknown"` edge or `grain: "unknown"` joined dataset.
 
 ## Layer 1: `logical`
 
 ### `logical.entities[]`
-
 - Required: `identity_id`, `name`.
-- Optional graph fields: `description`, `synonyms`.
-- Optional reasoning: `usage` with `role` (`"subject"`, `"detail"`, `"dimension"`, `"filter"`, `"bridge"`) and `note`. Use `"detail"` for child-fact / sub-grain entities holding primary measures.
+- Optional: `description`, `synonyms`, `usage: {role, note}` where `role` is `"subject"`, `"detail"`, `"dimension"`, `"filter"`, or `"bridge"`.
 
 ### `logical.links[]`
-
-One entry per selected directed business link `(from_identity_id, to_identity_id)` discovered via `get_entity_links` or `find_paths`:
-- Required: `from_identity_id`, `to_identity_id`, `realizing_node_ids` (the **selected** subset of `physical.datasets` realizing this link, even if `common_dataset_count` is larger; use `[]` when the link is stated-only / unmapped).
-- Optional derived graph claims (copied verbatim in the link's direction): `multiplicities`, `match_existences`, `common_dataset_count`.
-- Optional stated cross-entity relationship (`stated`): `{id, descriptions, multiplicity, match_existence, reverse_match_existence, unknown_fields}` where `id` is `X<n>`. Do **not** set `"stated": null` when the graph holds a stated relationship (`resolve` rejects hiding stated claims); either include it or omit the key if not inspected.
-- Optional reasoning: `usage: {note}`.
+- Required: `from_identity_id`, `to_identity_id`, `realizing_node_ids` (`[]` if stated-only / unmapped).
+- Optional: `multiplicities`, `match_existences`, `common_dataset_count`, `stated: {id, descriptions, multiplicity, match_existence, reverse_match_existence, unknown_fields}`, `usage: {note}`. Do **not** set `"stated": null` when the graph holds a stated relationship.
 
 ## Layer 2: `physical`
 
 ### `physical.datasets[]`
-
-- Required: `node_id`, `qualified_name`, `accessor` (`kind`, `endpoint`, optional `labels`, `properties`).
-- Optional graph fields: `grain`, `descriptor`, `unknown_fields`, `columns`, `entity_definitions`.
-- Optional dataset reasoning: `usage: {role, note}` where `role` is `"anchor"`, `"detail"` (child-fact / allocation table), `"dimension"` (grouping or lookup table), `"filter"`, or `"bridge"`.
-- **Inline column reasoning (`columns[].usage`):**
-  - `as`: one `ColumnUse` or a nonempty list of `ColumnUse` values from `"measure"`, `"count"`, `"group"`, `"filter"`, `"flag"`, `"time"`, `"absence"`, `"join"`, `"output"`.
-    - Use `"filter"` **only** for dataset-scope `WHERE` restrictions (e.g., `docstatus = 1`, `is_cancelled = 0`).
-    - Use `"flag"` for non-filtering sub-question criteria/highlights (e.g., `quantity_not_available > 0` or `action_if_annual_budget_exceeded IN ('Warn', 'Ignore')`) so downstream queries do not drop rows needed by outer joins or aggregations.
-  - `predicate`: optional explicit predicate expression (e.g., `"= 1"`, `"> 0"`, `"IS NOT NULL"`, `"IN ('Warn', 'Ignore')"`).
-  - `note`: optional reasoning note.
+- Required: `node_id`, `qualified_name`, `accessor` (`kind`, `endpoint`, optional `labels`, `properties`), **`grain`** (verbatim catalog `{description, components}` or `"unknown"`).
+- Optional: `descriptor`, `unknown_fields`, `columns` (`{id?, name, description?, value_description?, synonyms?, note?}`), `entity_definitions`, `usage: {role, note}`.
 
 ### `physical.edges[]`
+- Required: `edge_id` (`D<i>-D<j>` verbatim in live graph sessions; local slug when authoring from raw YAML), `identity_id`, `from_node_id`, `from_columns`, `to_node_id`, `to_columns`, `multiplicity`, `match_existence`, `reverse_multiplicity`, `reverse_match_existence`.
+- Optional: `from_definition_id` (`D<n>`, include in live graph sessions), `to_definition_id`, `from_description`, `to_description`, `annotation`, `usage: {role?, note?}` (role disambiguation only, e.g., `"from_fiscal_year"`).
 
-Flat list of selected concrete directed joins between two entity definitions of the same logical entity:
-- Required: `edge_id` (`D<i>-D<j>`), `identity_id`, `from_node_id`, `from_definition_id` (`D<n>`), `from_columns`, `to_node_id`, `to_columns`, `multiplicity`, `match_existence`, `reverse_multiplicity`, `reverse_match_existence`.
-- Optional graph fields: `to_definition_id` (`D<n>`), `from_description`, `to_description`, `annotation`.
-- Optional reasoning (`usage`):
-  - `keep`: `"from"`, `"to"`, `"both"`, or `"none"` (which side's unmatched rows must survive; unambiguous even on self-joins).
-  - `aggregation`: `"none"`, `"before_join"`, `"after_downstream"` (fan-out table must join downstream before aggregating), or `"keep_detail"`. When using `"before_join"`, do not mark child-PK columns as scalar `"output"` at the parent grain.
-  - `role`: optional alias/role name when joining the same target dataset multiple times (e.g., `"from_fiscal_year"`, `"to_fiscal_year"`, `"manager"`).
-  - `purpose`: `"join"` (default active join), `"lookup"`, or `"dimension_context"` (non-joining shared dimension context).
-  - `note`: optional reasoning note (including any rejected alternative `edge_id`s).
+## Layer 3: `transformation` (Required when `resolution == "resolved"`)
 
-## Comparisons and Data Gaps
+Expresses general connectivity (multi-column composite joins, conformed-dimension drill-across, conditional/polymorphic guards, temporal range joins, explicit join types) and analytical computation strictly over Layer 2.
 
-### `comparisons`
+- `sql`: Dialect-neutral ANSI SQL using `WITH` CTEs.
+  - Reference Layer-2 datasets by their short table name (e.g., `sales_invoice`, `budget`) or `schema.table` (avoid unquoted hyphens in catalog prefixes). Every referenced base table and base column must exist in Layer 2 (`sqlglot`-verified).
+  - Represent unknown catalog domain literals (when `value_description` lacks exact codes) as `:param` bind placeholders (e.g., `:production_run_type`) and declare each in `param_bindings`.
+- `join_proofs[]`: Mandatory catalog proof for every non-`CROSS` `JOIN` in `sql`. Each entry specifies `{cte, left, right, proof, edge_id?, identity_id?, columns?, note?}` where `proof` is one of four closed tags:
+  1. `"direct_edge"`: requires `edge_id` matching a Layer-2 `physical.edges[].edge_id`.
+  2. `"conformed_identity"`: requires `identity_id` matching a Layer-1 entity defined on both joined datasets in Layer 2 (for multi-fact drill-across; aggregate to conformed grain to prevent chasm-trap fan-out).
+  3. `"polymorphic_guard"`: requires `columns` citing the polymorphic discriminator + key columns documented in Layer 2 (e.g., `party_type = 'Customer' AND party = customer.name`).
+  4. `"domain_range"`: requires `columns` citing compatible ordered temporal/numeric columns (e.g., `posting_date BETWEEN from_fy.year_start_date AND to_fy.year_end_date`); never used for equality between unlinked IDs.
+- `param_bindings[]`: Required declaration `{param, meaning, gap_id?}` for every `:param` used in `sql`. Cite a Layer-2/top-level `domain_unknown` `gap_id` whenever exact catalog codes are missing.
+- `cte_grains[]`: Explicit `{cte, keys, description?}` for grain-establishing or grain-changing CTEs (`keys: []` for a 1-row scalar total; `"unknown"` if unverified).
+- `outputs[]` (`minItems: 1`): Named analytical outputs `{name, cte, grain, description?}` (supports multi-grain objectives by exposing multiple CTEs; use `"final"` for the outermost `SELECT`).
 
-Keyed by an agent-chosen ID; use when two or more anchors align on multiple shared keys, date ranges, or conditional predicates rather than a single direct edge:
-- Required: `anchors` (at least 2 `node_id`s), `align_on` (nonempty list of `{columns: [{node_id, column, role?}, ...], identity_id?, condition?, predicate?, note?}`), `comparison` (`"coverage"`, `"difference"`, `"co_occurrence"`).
-  - Use `role` on a column reference when pointing to a role-played dimension edge (`from_fiscal_year`, `to_fiscal_year`).
-  - Use `condition` for a guard applied **alongside** equality (e.g., `"party_type = 'Customer'"`), and `predicate` when **replacing** default equality (e.g., fiscal date-range or month-truncation alignment).
-- Optional: `note` (describing compared metrics or aggregation alignment).
+### Grain & `unknown` Safety Gate
+- Additive aggregation (`SUM`, `COUNT`, `AVG`) across a `direct_edge` with `multiplicity: "unknown"` (or `reverse_multiplicity: "unknown"`) OR across a joined dataset whose `grain` is `"unknown"` is **forbidden** — declare `resolution: "unresolved"` with `unresolved_reasons` citing the blocking `unknown`.
 
-### `gaps`
+## Data Gaps (`gaps`)
 
-Keyed by an agent-chosen ID; each entry requires `description` and optionally includes:
-- `kind`: `"missing_link"`, `"polymorphic_link"`, `"metadata_unknown"`, `"domain_unknown"`, or `"ambiguous_requirement"`.
-- `logical_entities`: `identity_id[]`.
-- `logical_links`: `[{from_identity_id, to_identity_id}]` — endpoints must exist in `logical.entities`, and the pair may name either an unmapped stated link OR a missing link absent from `logical.links`.
-- `datasets`: `node_id[]` (in `physical.datasets`).
-- `columns`: `[{node_id, column}]` (in `physical.datasets[].columns`).
-- `edges`: `[{from_definition_id, edge_id}]` (in `physical.edges`).
-- `related_catalog_datasets`: `node_id[]` — catalog datasets mentioned as gap context (e.g., an unlinked polymorphic bridge table) without adding them to `physical.datasets`; verified against the live graph during resolution.
+Keyed by an agent-chosen ID; each entry requires `description` and optionally includes `kind` (`"missing_link"`, `"missing_concept"`, `"polymorphic_link"`, `"metadata_unknown"`, `"domain_unknown"`, `"ambiguous_requirement"`), `logical_entities`, `logical_links`, `datasets`, `columns`, `edges`, `related_catalog_datasets`.
+- **Blocking gaps** (`missing_link`, `missing_concept`, unguarded `polymorphic_link`, critical `metadata_unknown` on join multiplicity or dataset grain) force `resolution: "unresolved"`.
+- **Non-blocking gaps** (`domain_unknown`, `ambiguous_requirement`) may coexist with `resolution: "resolved"` when explicitly isolated via `:param` in `param_bindings`, unless the missing domain knowledge makes valid query formulation impossible.

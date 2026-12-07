@@ -1,5 +1,6 @@
 {
   "status": "draft",
+  "resolution": "unresolved",
   "question": "What is the total loan amount per region where the loan was disbursed?",
   "objective": "Sum loan amounts grouped by disbursement region.",
   "logical": {
@@ -55,10 +56,7 @@
           {
             "id": "C13",
             "name": "amount",
-            "description": "approved loan amount",
-            "usage": {
-              "as": "measure"
-            }
+            "description": "approved loan amount"
           }
         ],
         "entity_definitions": [
@@ -106,13 +104,7 @@
           {
             "id": "C17",
             "name": "region_name",
-            "description": "the region name",
-            "usage": {
-              "as": [
-                "group",
-                "output"
-              ]
-            }
+            "description": "the region name"
           }
         ],
         "entity_definitions": [
@@ -135,6 +127,9 @@
     ],
     "edges": []
   },
+  "unresolved_reasons": [
+    "No catalog relationship records the region where a loan was disbursed (see gap `disbursement-region`); the path loan -> account -> region reflects the account's opening-branch region rather than loan disbursement."
+  ],
   "gaps": {
     "disbursement-region": {
       "kind": "missing_link",
