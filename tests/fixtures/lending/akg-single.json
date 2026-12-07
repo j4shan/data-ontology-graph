@@ -1,5 +1,6 @@
 {
   "status": "draft",
+  "resolution": "resolved",
   "question": "How many loans are there per region of the account's opening branch, including accounts with no loan?",
   "objective": "Count loans by the opening region of their repayment account, keeping accounts without loans.",
   "logical": {
@@ -99,18 +100,12 @@
           {
             "id": "C14",
             "name": "loan_id",
-            "description": "the id of the loan",
-            "usage": {
-              "as": "count"
-            }
+            "description": "the id of the loan"
           },
           {
             "id": "C12",
             "name": "account_id",
-            "description": "the account that repays the loan",
-            "usage": {
-              "as": "join"
-            }
+            "description": "the account that repays the loan"
           }
         ],
         "entity_definitions": [
@@ -186,10 +181,7 @@
             "description": "the id of the account",
             "synonyms": [
               "account id"
-            ],
-            "usage": {
-              "as": "join"
-            }
+            ]
           },
           {
             "id": "C3",
@@ -197,10 +189,7 @@
             "description": "region of the opening branch",
             "synonyms": [
               "opening region"
-            ],
-            "usage": {
-              "as": "join"
-            }
+            ]
           }
         ],
         "entity_definitions": [
@@ -271,21 +260,12 @@
           {
             "id": "C16",
             "name": "region_id",
-            "description": "the id of the region",
-            "usage": {
-              "as": "join"
-            }
+            "description": "the id of the region"
           },
           {
             "id": "C17",
             "name": "region_name",
-            "description": "the region name",
-            "usage": {
-              "as": [
-                "group",
-                "output"
-              ]
-            }
+            "description": "the region name"
           }
         ],
         "entity_definitions": [
@@ -328,9 +308,7 @@
         "from_description": "the account that repays the loan",
         "to_description": "the id of the account",
         "usage": {
-          "keep": "to",
-          "aggregation": "none",
-          "note": "account LEFT JOIN loan keeps accounts with no loan; they count as zero."
+          "note": "Repayment account link between loans and accounts."
         }
       },
       {
@@ -352,6 +330,48 @@
         "reverse_match_existence": "optional",
         "from_description": "region of the opening branch",
         "to_description": "the id of the region"
+      }
+    ]
+  },
+  "transformation": {
+    "sql": "WITH account_loans AS (\n  SELECT a.account_id, a.region_id, COUNT(l.loan_id) AS loan_count\n  FROM account AS a\n  LEFT JOIN loan AS l ON a.account_id = l.account_id\n  GROUP BY a.account_id, a.region_id\n)\nSELECT r.region_id, r.region_name, SUM(al.loan_count) AS total_loans\nFROM account_loans AS al\nLEFT JOIN region AS r ON al.region_id = r.region_id\nGROUP BY r.region_id, r.region_name",
+    "join_proofs": [
+      {
+        "cte": "account_loans",
+        "left": "a",
+        "right": "l",
+        "proof": "direct_edge",
+        "edge_id": "D1-D8"
+      },
+      {
+        "cte": "final",
+        "left": "al",
+        "right": "r",
+        "proof": "direct_edge",
+        "edge_id": "D2-D10"
+      }
+    ],
+    "cte_grains": [
+      {
+        "cte": "account_loans",
+        "keys": [
+          "account_id"
+        ]
+      },
+      {
+        "cte": "final",
+        "keys": [
+          "region_id"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "loans_per_region",
+        "cte": "final",
+        "grain": [
+          "region_id"
+        ]
       }
     ]
   },

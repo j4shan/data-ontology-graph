@@ -1,10 +1,21 @@
-# Lending two-layer AKG check cases (Schema v1): one rule per case.
+# Lending three-layer AKG check cases (Schema v2): one rule per case.
 cases:
 - case: missing question
   base: akg-single.json
   expected: missing
   severity: error
   delete: [question]
+- case: missing resolution
+  base: akg-single.json
+  expected: missing
+  severity: error
+  delete: [resolution]
+- case: missing required dataset grain
+  base: akg-single.json
+  expected: missing
+  severity: error
+  location: $.physical.datasets[0].grain
+  delete: [physical, datasets, 0, grain]
 - case: dataset accessor without its kind
   base: akg-single.json
   expected: missing
@@ -29,27 +40,23 @@ cases:
   expected: missing
   severity: error
   delete: [logical, links, 0, realizing_node_ids]
-- case: empty column usage roles list is rejected
-  base: akg-single.json
-  expected: value_error
-  severity: error
-  set:
-    path: [physical, datasets, 2, columns, 1, usage, as]
-    value: []
-- case: invalid edge keep enum is rejected
+- case: invalid join_proof tag is rejected
   base: akg-single.json
   expected: literal_error
   severity: error
   set:
-    path: [physical, edges, 0, usage, keep]
-    value: sqlite:lending.region
-- case: edge ID is not the canonical ID of its entity definitions
+    path: [transformation, join_proofs, 0, proof]
+    value: guessed_join
+- case: resolved document missing transformation is rejected
   base: akg-single.json
-  expected: edge_key
+  expected: missing_transformation
   severity: error
-  set:
-    path: [physical, edges, 1, edge_id]
-    value: "D10-D2"
+  delete: [transformation]
+- case: unresolved document missing unresolved_reasons is rejected
+  base: akg-data-gap.json
+  expected: missing_unresolved_reasons
+  severity: error
+  delete: [unresolved_reasons]
 - case: to_definition_id does not match other endpoint of edge_id
   base: akg-single.json
   expected: edge_key
@@ -58,16 +65,16 @@ cases:
     path: [physical, edges, 0, to_definition_id]
     value: "D8"
 - case: dangling end in a draft
-  base: akg-disjoint.json
+  base: akg-data-gap.json
   expected: dangling_reference
   severity: warning
-  delete: [physical, datasets, 3]
+  delete: [physical, datasets, 1]
 - case: dangling end at finalize
-  base: akg-disjoint.json
+  base: akg-data-gap.json
   expected: dangling_reference
   severity: error
   final: true
-  delete: [physical, datasets, 3]
+  delete: [physical, datasets, 1]
 - case: logical link references absent logical entity
   base: akg-single.json
   expected: dangling_reference
@@ -82,11 +89,6 @@ cases:
   set:
     path: [logical, links, 0, realizing_node_ids]
     value: [sqlite:lending.region]
-- case: edge column not listed on dataset
-  base: akg-single.json
-  expected: unlisted_column
-  severity: warning
-  delete: [physical, datasets, 0, columns, 1]
 - case: gap names an absent dataset
   base: akg-single.json
   expected: dangling_reference

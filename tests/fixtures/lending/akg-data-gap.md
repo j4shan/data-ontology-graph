@@ -2,7 +2,7 @@
 
 **Objective:** Sum loan amounts grouped by disbursement region.
 
-**Status:** draft · **Logical components:** 2 · **Physical components:** 2
+**Status:** draft · **Resolution:** unresolved · **Logical components:** 2 · **Physical components:** 2
 
 ## Logical layer
 
@@ -20,10 +20,14 @@
 
 ### Columns
 
-| Column | Description | Usage |
+| Column | Description | Notes / Values |
 | --- | --- | --- |
-| loan.amount | approved loan amount | measure |
-| region.region_name | the region name | group, output |
+| loan.amount | approved loan amount | — |
+| region.region_name | the region name | — |
+
+## Unresolved reasons
+
+- No catalog relationship records the region where a loan was disbursed (see gap `disbursement-region`); the path loan -> account -> region reflects the account's opening-branch region rather than loan disbursement.
 
 ## Data gaps
 

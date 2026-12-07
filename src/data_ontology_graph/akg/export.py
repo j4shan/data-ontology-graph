@@ -25,7 +25,7 @@ def export_markdown(payload: dict[str, Any]) -> str:
     lines = [f"# {payload['question']}", ""]
     if payload.get("objective"):
         lines += [f"**Objective:** {payload['objective']}", ""]
-    status = f"**Status:** {payload['status']}"
+    status = f"**Status:** {payload['status']} · **Resolution:** {payload.get('resolution', 'resolved')}"
     status += f" · **Logical components:** {_logical_components(entities, links)}"
     status += f" · **Physical components:** {_physical_components(datasets, edges)}"
     snapshot = (payload.get("graph") or {}).get("snapshot")
@@ -88,19 +88,10 @@ def export_markdown(payload: dict[str, Any]) -> str:
     column_rows = []
     for node_id, dataset in datasets.items():
         for column in dataset.get("columns") or []:
-            use = column.get("usage") or {}
-            roles = use.get("as")
-            if isinstance(roles, list):
-                usage = ", ".join(roles)
-            else:
-                usage = roles or "—"
-            if use.get("predicate"):
-                usage += f" [{use['predicate']}]"
-            if use.get("note"):
-                usage += f" ({use['note']})"
-            column_rows.append(f"| {alias[node_id]}.{column['name']} | {column.get('description', '')} | {usage} |")
+            note = column.get("note") or column.get("value_description") or "—"
+            column_rows.append(f"| {alias[node_id]}.{column['name']} | {column.get('description', '')} | {note} |")
     if column_rows:
-        lines += ["### Columns", "", "| Column | Description | Usage |", "| --- | --- | --- |"]
+        lines += ["### Columns", "", "| Column | Description | Notes / Values |", "| --- | --- | --- |"]
         lines += column_rows + [""]
 
     notes = [
@@ -116,27 +107,29 @@ def export_markdown(payload: dict[str, Any]) -> str:
         for edge in edges:
             lines += _edge(edge, alias) + [""]
 
-    comparisons = payload.get("comparisons") or {}
-    if comparisons:
-        lines += ["## Comparisons", ""]
-        for key, comparison in comparisons.items():
-            anchors = ", ".join(alias.get(node_id, node_id) for node_id in comparison["anchors"])
-            alignments = []
-            for align_key in comparison["align_on"]:
-                cols = " = ".join(
-                    f"{alias.get(c['node_id'], c['node_id'])}"
-                    + (f"[{c['role']}]" if c.get("role") else "")
-                    + f".{c['column']}"
-                    for c in align_key["columns"]
-                )
-                details = [part for part in (align_key.get("condition"), align_key.get("predicate")) if part]
-                if details:
-                    cols += f" ({'; '.join(details)})"
-                alignments.append(cols)
-            line = f"- **{key}:** {comparison['comparison']} of {anchors} aligned on {'; '.join(alignments)}"
-            if comparison.get("note"):
-                line += f" — {comparison['note']}"
-            lines.append(line)
+    transformation = payload.get("transformation")
+    if transformation:
+        lines += ["## Transformation layer", "", "```sql", transformation["sql"].rstrip(), "```", ""]
+        if transformation.get("join_proofs"):
+            lines += ["### Join proofs", ""]
+            for jp in transformation["join_proofs"]:
+                detail = jp.get("edge_id") or jp.get("identity_id") or ", ".join(jp.get("columns") or [])
+                suffix = f" ({detail})" if detail else ""
+                note = f" — {jp['note']}" if jp.get("note") else ""
+                lines.append(f"- `{jp['cte']}`: `{jp['left']}` ⋈ `{jp['right']}` via **{jp['proof']}**{suffix}{note}")
+            lines.append("")
+        if transformation.get("outputs"):
+            lines += ["### Outputs", ""]
+            for out in transformation["outputs"]:
+                grain = out["grain"] if isinstance(out["grain"], str) else ", ".join(out["grain"]) or "scalar"
+                lines.append(f"- **{out['name']}** (`{out['cte']}`, grain: `{grain}`)")
+            lines.append("")
+
+    unresolved = payload.get("unresolved_reasons") or []
+    if unresolved:
+        lines += ["## Unresolved reasons", ""]
+        for reason in unresolved:
+            lines.append(f"- {reason}")
         lines.append("")
 
     gaps = payload.get("gaps") or {}

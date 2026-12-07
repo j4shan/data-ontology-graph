@@ -54,6 +54,7 @@
     },
     "Column": {
       "additionalProperties": true,
+      "description": "One catalog-grounded column selected for the objective (SQL usage belongs in Layer 3).",
       "properties": {
         "description": {
           "anyOf": [
@@ -85,6 +86,18 @@
           "title": "Name",
           "type": "string"
         },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
         "synonyms": {
           "anyOf": [
             {
@@ -99,17 +112,6 @@
           ],
           "default": null,
           "title": "Synonyms"
-        },
-        "usage": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ColumnUsage"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         },
         "value_description": {
           "anyOf": [
@@ -164,201 +166,55 @@
       "title": "ColumnReference",
       "type": "object"
     },
-    "ColumnUsage": {
+    "CteGrain": {
       "additionalProperties": true,
-      "description": "Analytical usage of one column. Use `filter` for dataset-scope WHERE; `flag` for non-filtering checks.",
+      "description": "Row grain declaration for a CTE (or `final`) in `transformation.sql`.",
       "properties": {
-        "as": {
+        "cte": {
+          "description": "CTE name or `final`.",
+          "minLength": 1,
+          "title": "Cte",
+          "type": "string"
+        },
+        "description": {
           "anyOf": [
             {
-              "enum": [
-                "measure",
-                "count",
-                "group",
-                "filter",
-                "flag",
-                "time",
-                "absence",
-                "join",
-                "output"
-              ],
               "type": "string"
             },
             {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "keys": {
+          "anyOf": [
+            {
               "items": {
-                "enum": [
-                  "measure",
-                  "count",
-                  "group",
-                  "filter",
-                  "flag",
-                  "time",
-                  "absence",
-                  "join",
-                  "output"
-                ],
                 "type": "string"
               },
               "type": "array"
-            }
-          ],
-          "title": "As"
-        },
-        "note": {
-          "anyOf": [
-            {
-              "type": "string"
             },
             {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Note"
-        },
-        "predicate": {
-          "anyOf": [
-            {
+              "const": "unknown",
               "type": "string"
-            },
-            {
-              "type": "null"
             }
           ],
-          "default": null,
-          "description": "Optional filter/flag predicate expression (e.g. `= 1`, `> 0`, `IN ('Warn', 'Ignore')`).",
-          "title": "Predicate"
+          "description": "Row-identifying key columns (`[]` for 1-row scalar total, `\"unknown\"` when unverified).",
+          "title": "Keys"
         }
       },
       "required": [
-        "as"
+        "cte",
+        "keys"
       ],
-      "title": "ColumnUsage",
-      "type": "object"
-    },
-    "Comparison": {
-      "additionalProperties": true,
-      "description": "Two or more anchors aligned/compared on paired keys or ranges rather than joined directly.",
-      "properties": {
-        "align_on": {
-          "items": {
-            "$ref": "#/$defs/ComparisonKey"
-          },
-          "minItems": 1,
-          "title": "Align On",
-          "type": "array"
-        },
-        "anchors": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 2,
-          "title": "Anchors",
-          "type": "array"
-        },
-        "comparison": {
-          "enum": [
-            "coverage",
-            "difference",
-            "co_occurrence"
-          ],
-          "title": "Comparison",
-          "type": "string"
-        },
-        "note": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Note"
-        }
-      },
-      "required": [
-        "anchors",
-        "align_on",
-        "comparison"
-      ],
-      "title": "Comparison",
-      "type": "object"
-    },
-    "ComparisonKey": {
-      "additionalProperties": true,
-      "description": "One paired alignment key or range/conditional alignment between compared anchors.",
-      "properties": {
-        "columns": {
-          "items": {
-            "$ref": "#/$defs/ColumnReference"
-          },
-          "minItems": 2,
-          "title": "Columns",
-          "type": "array"
-        },
-        "condition": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional guard applied alongside equality (e.g. `party_type = 'Customer'`).",
-          "title": "Condition"
-        },
-        "identity_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Shared logical entity ID when this alignment is graph-backed.",
-          "title": "Identity Id"
-        },
-        "note": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Note"
-        },
-        "predicate": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Replaces default column equality for range or transformed alignments (e.g. fiscal date range or month match).",
-          "title": "Predicate"
-        }
-      },
-      "required": [
-        "columns"
-      ],
-      "title": "ComparisonKey",
+      "title": "CteGrain",
       "type": "object"
     },
     "Dataset": {
       "additionalProperties": true,
-      "description": "One realizing dataset record, trimmed to the columns and definitions the objective needs.",
+      "description": "One realizing dataset record with mandatory catalog grain (or explicit `\"unknown\"`).",
       "properties": {
         "accessor": {
           "$ref": "#/$defs/Accessor"
@@ -415,12 +271,9 @@
             {
               "const": "unknown",
               "type": "string"
-            },
-            {
-              "type": "null"
             }
           ],
-          "default": null,
+          "description": "Verbatim catalog grain object (`{description, components}`) or explicit `\"unknown\"`.",
           "title": "Grain"
         },
         "node_id": {
@@ -463,14 +316,15 @@
       "required": [
         "node_id",
         "qualified_name",
-        "accessor"
+        "accessor",
+        "grain"
       ],
       "title": "Dataset",
       "type": "object"
     },
     "DatasetUsage": {
       "additionalProperties": true,
-      "description": "Agent reasoning about one dataset.",
+      "description": "Catalog-level role reasoning about one dataset.",
       "properties": {
         "note": {
           "anyOf": [
@@ -588,7 +442,7 @@
           "title": "Annotation"
         },
         "edge_id": {
-          "description": "Canonical relationship ID (`D<i>-D<j>`).",
+          "description": "Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug when YAML-only).",
           "minLength": 1,
           "title": "Edge Id",
           "type": "string"
@@ -602,10 +456,17 @@
           "type": "array"
         },
         "from_definition_id": {
-          "description": "Snapshot-local ID (`D<n>`) of the start definition.",
-          "minLength": 1,
-          "title": "From Definition Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Snapshot-local ID (`D<n>`) of the start definition (required in live graph sessions).",
+          "title": "From Definition Id"
         },
         "from_description": {
           "anyOf": [
@@ -695,7 +556,6 @@
         "edge_id",
         "identity_id",
         "from_node_id",
-        "from_definition_id",
         "from_columns",
         "to_node_id",
         "to_columns",
@@ -716,14 +576,20 @@
           "type": "string"
         },
         "from_definition_id": {
-          "description": "The `id` (`D<n>`) of the entity definition the directed edge leaves.",
-          "minLength": 1,
-          "title": "From Definition Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional `id` (`D<n>`) of the entity definition the directed edge leaves.",
+          "title": "From Definition Id"
         }
       },
       "required": [
-        "from_definition_id",
         "edge_id"
       ],
       "title": "EdgeReference",
@@ -731,46 +597,8 @@
     },
     "EdgeUsage": {
       "additionalProperties": true,
-      "description": "Agent reasoning about one concrete directed edge.",
+      "description": "Catalog/role disambiguation note for one directed edge (SQL join type & aggregation live in Layer 3).",
       "properties": {
-        "aggregation": {
-          "anyOf": [
-            {
-              "enum": [
-                "none",
-                "before_join",
-                "after_downstream",
-                "keep_detail"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Fan-out handling: `none`, `before_join`, `after_downstream`, or `keep_detail`.",
-          "title": "Aggregation"
-        },
-        "keep": {
-          "anyOf": [
-            {
-              "enum": [
-                "from",
-                "to",
-                "both",
-                "none"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Which side's unmatched rows must survive (`from`, `to`, `both`, or `none`).",
-          "title": "Keep"
-        },
         "note": {
           "anyOf": [
             {
@@ -782,24 +610,6 @@
           ],
           "default": null,
           "title": "Note"
-        },
-        "purpose": {
-          "anyOf": [
-            {
-              "enum": [
-                "join",
-                "lookup",
-                "dimension_context"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Whether the edge is an active `join`, a `lookup`, or non-joining `dimension_context`.",
-          "title": "Purpose"
         },
         "role": {
           "anyOf": [
@@ -979,7 +789,7 @@
     },
     "Gap": {
       "additionalProperties": true,
-      "description": "Knowledge the objective needs that the graph cannot connect or supply.",
+      "description": "Knowledge the objective needs that the catalog cannot connect or supply.",
       "properties": {
         "columns": {
           "anyOf": [
@@ -1036,6 +846,7 @@
             {
               "enum": [
                 "missing_link",
+                "missing_concept",
                 "polymorphic_link",
                 "metadata_unknown",
                 "domain_unknown",
@@ -1120,6 +931,103 @@
         }
       },
       "title": "GraphInfo",
+      "type": "object"
+    },
+    "JoinProof": {
+      "additionalProperties": true,
+      "description": "Catalog-grounded justification for one JOIN inside `transformation.sql`.",
+      "properties": {
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Columns participating in the join/guard/range predicate.",
+          "title": "Columns"
+        },
+        "cte": {
+          "description": "CTE name (or `final`) containing this JOIN.",
+          "minLength": 1,
+          "title": "Cte",
+          "type": "string"
+        },
+        "edge_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when `proof == 'direct_edge'`; must match a Layer-2 `physical.edges[].edge_id`.",
+          "title": "Edge Id"
+        },
+        "identity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when `proof == 'conformed_identity'`; both joined datasets must define this entity in Layer 2.",
+          "title": "Identity Id"
+        },
+        "left": {
+          "description": "Left table or CTE alias in the JOIN.",
+          "minLength": 1,
+          "title": "Left",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "proof": {
+          "description": "Closed proof tag: `direct_edge`, `conformed_identity`, `polymorphic_guard`, or `domain_range`.",
+          "enum": [
+            "direct_edge",
+            "conformed_identity",
+            "polymorphic_guard",
+            "domain_range"
+          ],
+          "title": "Proof",
+          "type": "string"
+        },
+        "right": {
+          "description": "Right table or CTE alias in the JOIN.",
+          "minLength": 1,
+          "title": "Right",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cte",
+        "left",
+        "right",
+        "proof"
+      ],
+      "title": "JoinProof",
       "type": "object"
     },
     "JsonValue": {},
@@ -1405,9 +1313,46 @@
       "title": "Multiplicity",
       "type": "string"
     },
+    "ParamBinding": {
+      "additionalProperties": true,
+      "description": "Declaration for a `:param` bind placeholder used in `transformation.sql`.",
+      "properties": {
+        "gap_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Top-level `gaps` key documenting a `domain_unknown` when exact catalog codes are absent.",
+          "title": "Gap Id"
+        },
+        "meaning": {
+          "description": "Business meaning of the runtime or unbound domain value.",
+          "minLength": 1,
+          "title": "Meaning",
+          "type": "string"
+        },
+        "param": {
+          "description": "Parameter name (with or without leading `:`).",
+          "minLength": 1,
+          "title": "Param",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "meaning"
+      ],
+      "title": "ParamBinding",
+      "type": "object"
+    },
     "PhysicalLayer": {
       "additionalProperties": true,
-      "description": "Realizing datasets and concrete directed edges between entity definitions.",
+      "description": "Pure catalog-grounded datasets (with mandatory grain) and concrete directed edges.",
       "properties": {
         "datasets": {
           "items": {
@@ -1506,26 +1451,114 @@
       ],
       "title": "StatedLinkClaims",
       "type": "object"
+    },
+    "TransformationLayer": {
+      "additionalProperties": true,
+      "description": "Layer 3: proof-tagged dialect-neutral ANSI SQL CTEs closed strictly over Layers 1 & 2.",
+      "properties": {
+        "cte_grains": {
+          "description": "Explicit row grain on grain-establishing or grain-changing CTEs.",
+          "items": {
+            "$ref": "#/$defs/CteGrain"
+          },
+          "title": "Cte Grains",
+          "type": "array"
+        },
+        "join_proofs": {
+          "description": "Catalog proof record for every JOIN in `sql` (except CROSS JOIN against scalar totals).",
+          "items": {
+            "$ref": "#/$defs/JoinProof"
+          },
+          "title": "Join Proofs",
+          "type": "array"
+        },
+        "outputs": {
+          "description": "One or more named analytical outputs (supports multi-grain questions).",
+          "items": {
+            "$ref": "#/$defs/TransformationOutput"
+          },
+          "minItems": 1,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "param_bindings": {
+          "description": "Binding declaration for every `:param` placeholder in `sql`.",
+          "items": {
+            "$ref": "#/$defs/ParamBinding"
+          },
+          "title": "Param Bindings",
+          "type": "array"
+        },
+        "sql": {
+          "description": "Dialect-neutral ANSI SQL query using WITH CTEs. Reference Layer-2 datasets by short table name or qualified_name, and represent unknown domain literals as `:param` placeholders.",
+          "minLength": 1,
+          "title": "Sql",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sql",
+        "outputs"
+      ],
+      "title": "TransformationLayer",
+      "type": "object"
+    },
+    "TransformationOutput": {
+      "additionalProperties": true,
+      "description": "One named analytical output produced by `transformation.sql` (supports multi-grain objectives).",
+      "properties": {
+        "cte": {
+          "description": "CTE name (or `final`) producing this output.",
+          "minLength": 1,
+          "title": "Cte",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "grain": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "const": "unknown",
+              "type": "string"
+            }
+          ],
+          "description": "Output row grain keys (`[]` for scalar total, `\"unknown\"` if unknown).",
+          "title": "Grain"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cte",
+        "grain"
+      ],
+      "title": "TransformationOutput",
+      "type": "object"
     }
   },
   "additionalProperties": true,
-  "description": "Two-layer Abstract Knowledge Graph (logical + physical) serving one analytical objective.",
+  "description": "Three-layer Abstract Knowledge Graph (logical + physical + transformation) serving one analytical objective.",
   "properties": {
-    "comparisons": {
-      "anyOf": [
-        {
-          "additionalProperties": {
-            "$ref": "#/$defs/Comparison"
-          },
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Comparisons"
-    },
     "gaps": {
       "anyOf": [
         {
@@ -1575,6 +1608,14 @@
       "title": "Question",
       "type": "string"
     },
+    "resolution": {
+      "enum": [
+        "resolved",
+        "unresolved"
+      ],
+      "title": "Resolution",
+      "type": "string"
+    },
     "status": {
       "enum": [
         "draft",
@@ -1582,10 +1623,38 @@
       ],
       "title": "Status",
       "type": "string"
+    },
+    "transformation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TransformationLayer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "unresolved_reasons": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Required (`minItems: 1`) when `resolution == 'unresolved'`. Flexible natural-language justifications citing supporting Layer 1/2 evidence, gaps, or blocking unknowns.",
+      "title": "Unresolved Reasons"
     }
   },
   "required": [
     "status",
+    "resolution",
     "question",
     "logical",
     "physical"

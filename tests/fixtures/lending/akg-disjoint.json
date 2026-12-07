@@ -1,5 +1,6 @@
 {
   "status": "draft",
+  "resolution": "resolved",
   "question": "List each loan with its repayment account, and separately list customers with their home region.",
   "objective": "Two disjoint facts: loans by repayment account, and customers by home region.",
   "logical": {
@@ -96,18 +97,12 @@
           {
             "id": "C14",
             "name": "loan_id",
-            "description": "the id of the loan",
-            "usage": {
-              "as": "output"
-            }
+            "description": "the id of the loan"
           },
           {
             "id": "C12",
             "name": "account_id",
-            "description": "the account that repays the loan",
-            "usage": {
-              "as": "join"
-            }
+            "description": "the account that repays the loan"
           }
         ],
         "entity_definitions": [
@@ -166,13 +161,7 @@
           {
             "id": "C1",
             "name": "account_id",
-            "description": "the id of the account",
-            "usage": {
-              "as": [
-                "join",
-                "output"
-              ]
-            }
+            "description": "the id of the account"
           }
         ],
         "entity_definitions": [
@@ -217,18 +206,12 @@
           {
             "id": "C9",
             "name": "customer_id",
-            "description": "the id of the customer",
-            "usage": {
-              "as": "output"
-            }
+            "description": "the id of the customer"
           },
           {
             "id": "C10",
             "name": "region_id",
-            "description": "home region of the customer",
-            "usage": {
-              "as": "join"
-            }
+            "description": "home region of the customer"
           }
         ],
         "entity_definitions": [
@@ -287,18 +270,12 @@
           {
             "id": "C16",
             "name": "region_id",
-            "description": "the id of the region",
-            "usage": {
-              "as": "join"
-            }
+            "description": "the id of the region"
           },
           {
             "id": "C17",
             "name": "region_name",
-            "description": "the region name",
-            "usage": {
-              "as": "output"
-            }
+            "description": "the region name"
           }
         ],
         "entity_definitions": [
@@ -356,6 +333,55 @@
         "reverse_match_existence": "optional",
         "from_description": "home region of the customer",
         "to_description": "the id of the region"
+      }
+    ]
+  },
+  "transformation": {
+    "sql": "WITH loans_by_account AS (\n  SELECT l.loan_id, a.account_id\n  FROM loan AS l\n  INNER JOIN account AS a ON l.account_id = a.account_id\n),\ncustomers_by_region AS (\n  SELECT c.customer_id, r.region_id, r.region_name\n  FROM customer AS c\n  INNER JOIN region AS r ON c.region_id = r.region_id\n)\nSELECT customer_id, region_id, region_name FROM customers_by_region",
+    "join_proofs": [
+      {
+        "cte": "loans_by_account",
+        "left": "l",
+        "right": "a",
+        "proof": "direct_edge",
+        "edge_id": "D1-D8"
+      },
+      {
+        "cte": "customers_by_region",
+        "left": "c",
+        "right": "r",
+        "proof": "direct_edge",
+        "edge_id": "D7-D10"
+      }
+    ],
+    "cte_grains": [
+      {
+        "cte": "loans_by_account",
+        "keys": [
+          "loan_id"
+        ]
+      },
+      {
+        "cte": "customers_by_region",
+        "keys": [
+          "customer_id"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "loans_by_account",
+        "cte": "loans_by_account",
+        "grain": [
+          "loan_id"
+        ]
+      },
+      {
+        "name": "customers_by_region",
+        "cte": "customers_by_region",
+        "grain": [
+          "customer_id"
+        ]
       }
     ]
   }

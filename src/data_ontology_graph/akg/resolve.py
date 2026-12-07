@@ -233,7 +233,7 @@ def resolve_document(payload: dict[str, Any], source: GraphSource) -> list[AkgFi
     for edge in physical.get("edges") or []:
         edge_id = edge["edge_id"]
         from_node = edge["from_node_id"]
-        from_def_id = edge["from_definition_id"]
+        from_def_id = edge.get("from_definition_id")
         from_cols = edge["from_columns"]
         loc = edge_location(from_def_id, edge_id)
 
@@ -257,7 +257,7 @@ def resolve_document(payload: dict[str, Any], source: GraphSource) -> list[AkgFi
             for item in rel.get("entity_definitions") or []
         }
         expected_from_def_id = served_defs.get((from_node, rel["identity_id"], tuple(from_cols)))
-        if expected_from_def_id is not None and from_def_id != expected_from_def_id:
+        if from_def_id is not None and expected_from_def_id is not None and from_def_id != expected_from_def_id:
             findings.append(_mismatch(f"{loc}.from_definition_id", from_def_id, expected_from_def_id))
         expected_to_def_id = served_defs.get((expected_to_node, rel["identity_id"], tuple(expected_to_cols)))
         if edge.get("to_definition_id") is not None and expected_to_def_id is not None:
