@@ -1,10 +1,11 @@
 # Appendix: certified, conditional entity links
 
-Examples and supporting analysis for
-[`certified-conditional-entity-links.md`](certified-conditional-entity-links.md). Each section is
-referenced from the design doc by its number.
+Evidence and examples for [`certified-conditional-entity-links.md`](certified-conditional-entity-links.md).
+Each section supports the claims that reference it.
 
-## A.1 Apple and basket: a table that doesn't follow the logical rule
+## A.1 A table that doesn't follow the logical rule
+
+Supports: problem 3 (design doc, section 1).
 
 The logical rule is *an apple is contained in at most one basket once the basket is sold*.
 
@@ -18,7 +19,7 @@ SCD Type 2 history. The same apple appears with two baskets at different times, 
 | Rows valid at one instant | `many:1` |
 | Rows whose basket was sold | `many:1` |
 
-What happens today:
+Under the current design:
 
 1. The agent is told the link is both `many:1` (stated) and `many:many` (calculated from the table).
 2. A to-one filter passes, through the stated value.
@@ -28,10 +29,11 @@ What happens today:
    ([InformationWeek](https://www.informationweek.com/data-management/slowly-changing-dimensions-are-not-always-as-easy-as-1-2-3)),
    so totals are over-counted.
 
-If baskets are not clearly marked as sold or unsold, the same mistake happens without any history:
-a table holding unsold baskets doesn't follow the rule either.
+A table that mixes sold and unsold baskets breaks the rule in the same way, without any history.
 
-## A.2 Reproduction on a committed fixture
+## A.2 Union of stated and dataset claims on a committed fixture
+
+Supports: problem 2.
 
 Catalog: `tests/fixtures/stated_relationships/catalog.yaml`.
 
@@ -63,7 +65,7 @@ source was used.
 
 ## A.3 Catalog shape
 
-Illustrative only; field meanings are in the design doc, 4.1.
+Supports: problem 4; design doc 4.1. Field meanings are in 4.1.
 
 ```yaml
 entity_relationships:
@@ -97,16 +99,16 @@ entity_relationships:
 ```
 
 - The `calendar_day`–`order` pair is the example in `graph-model.md` 3.11. "Placed on" holds for
-  every order and "shipped on" only for shipped orders, which one claim set per pair can't express.
+  every order and "shipped on" only for shipped orders. One claim set per pair (3.14, 3.15) can only
+  say `optional` or `unknown` for both, so the "placed on" claim is lost; two links state each.
 - The apple pair carries two links with different conditions. "Sold" is a condition on the
-  `basket` entity, not a separate `sold_basket` entity.
+  `basket` entity, not a separate entity.
 - Link 2 lists two datasets: `dataset_ids` says where the link can be found and doesn't scope the
   condition.
 
 ## A.4 Applying a condition to a dataset
 
-A condition is written once, in business terms. The agent maps it onto the columns of whichever
-dataset it uses:
+Supports: design doc 4.2.
 
 | Condition | Dataset | What the agent applies |
 | --- | --- | --- |
@@ -116,24 +118,29 @@ dataset it uses:
 | Only baskets that have been sold. | `sales.basket_sale_item` | Nothing: every row is a sale |
 | Only orders that have shipped. | `sales.fact_order` | `ship_date IS NOT NULL` |
 
-A current-version filter such as `is_current = true` gives one instant only. "At any one point in
-time" says the claims hold at every instant, which a historical query needs. That is why "point in
-time" is a separate kind of condition from "subset or state".
+One condition maps to different predicates, or none, on different datasets, so it is written once
+on the link in business terms.
 
-## A.5 `find_paths` with several links per step
+## A.5 `find_paths` result counts with several links per step
+
+Supports: design doc 5.1.
 
 Route A → B → C, with 3 links between A and B and 2 links between B and C.
 
-| Presentation | Results for this route | Growth |
+| Result identity | Results for this route | Growth |
 | --- | --- | --- |
-| One result per route of entities; each step lists its passing links (chosen) | 1 | Same result counts as today |
-| One result per combination of links (rejected) | 3 × 2 = 6 | Multiplies at every step: 3 links per pair over 4 steps gives 81 results for one route |
+| Ordered entities; each step lists its passing links | 1 | Same as the number of routes |
+| Combination of links | 3 × 2 = 6 | Multiplies at every step: 3 links per pair over 4 steps gives 81 results for one route |
 
-## A.6 Restatement exclusion and self joins
+Identifying results by ordered entities keeps `total`, `limit`, ranking and paging on routes.
+
+## A.6 Restatement exclusion
+
+Supports: design doc 5.2.
 
 ### A.6.1 What a restatement is
 
-A path is drawn over logical entities, and each step is realized on a dataset that holds a
+A path is drawn over logical entities, and today each step is realized on a dataset that holds a
 definition of both entities. A path *restates* a shorter one when two consecutive steps meet on the
 **same definition on the same dataset**: no join happens there, so the path reads several columns
 of one row.
@@ -143,100 +150,39 @@ of one row.
 | Real move | `fact_order.order_id` | `fact_shipment.order_id` | Join `fact_order` to `fact_shipment` on `order_id` |
 | Restatement | `fact_order.order_id` | `fact_order.order_id` (same definition) | Three columns of one `fact_order` row; says the same as `customer → store` on `fact_order` |
 
-A restatement is not a cycle. A cycle repeats a logical entity, and paths already forbid that. A
+A restatement is not a cycle. A cycle repeats a logical entity, which paths already forbid. A
 restatement repeats one definition at the meeting point, which can't be seen in the entity
-sequence.
-
-The rule drops a path only when **every** realization restates (`graph-navigation.md`;
+sequence. The rule drops a path only when **every** realization restates (`graph-navigation.md`;
 `entity_paths.py:228` `realisable`).
 
-### A.6.1a Why the rule exists (reconstruction)
+### A.6.2 The rule removes duplicates created by inference
 
-The history records no rationale beyond the clause itself ("a path restates a shorter path on the
-same records", added with `find_paths` in commit `84e5611`). The likely reason follows from how
-entity links are inferred today.
+The project history records no rationale beyond the clause itself ("a path restates a shorter path on
+the same records", added with `find_paths` in commit `84e5611`). The purpose follows from how links
+are inferred:
 
 - Every pair of entities defined on one dataset is linked. A table with *k* entity definitions
   makes its *k* entities a clique: every pair is directly linked.
 - In a clique, every direct path A → C also has *k* − 2 two-step variants A → X → C, one through
-  each other entity X on the table, and more variants at longer bounds. Each variant reads columns
-  of the same row, so none of them is a real route.
-- Without the rule, a wide fact table would fill the result page (default 50) and the enumeration
-  cap (20,000) with such variants and push real routes across tables out of view. The `HUB` test
-  topology (`hub~a`, `hub~b`, `hub~c` on one dataset) is this case: with the rule, `hub~a → hub~c`
-  returns only the direct path, and without it `hub~a → hub~b → hub~c` comes back too
-  (`tests/test_find_paths.py`, `test_a_path_that_meets_on_one_definition_restates_the_shorter_path`).
+  each other entity X on the table, and more at longer bounds. Each variant reads columns of the
+  same row.
+- Without the rule, a wide fact table fills the result page (default 50) and the enumeration cap
+  (20,000) with such variants. The `HUB` test topology (`hub~a`, `hub~b`, `hub~c` on one dataset)
+  is this case: with the rule, `hub~a → hub~c` returns only the direct path; without it,
+  `hub~a → hub~b → hub~c` is returned too (`tests/test_find_paths.py`,
+  `test_a_path_that_meets_on_one_definition_restates_the_shorter_path`).
 
-So the rule removes duplicates that inference creates, on the assumption that the shorter path is
-always returned in their place. A.6.4 shows that assumption holds only for some requests.
+Stated links don't form cliques automatically, so the duplicates the rule removes don't arise.
 
-### A.6.2 Self join through one table
-
-Catalog: one table `hr.employee(emp_id, manager_id, site_id)` with two `employee` definitions
-(`emp_id`, `manager_id`) and one `site` definition. Path `employee → employee → site` with
-`self_links: true`.
-
-| Self step | Next step | Restates? | Reading |
-| --- | --- | --- | --- |
-| `emp_id → manager_id` | `manager_id → site_id` | Yes (meets on `manager_id`) | The site on the employee's own row: the employee's site, same as `employee → site` |
-| `emp_id → manager_id` | `emp_id → site_id` | No | Join `manager_id = emp_id` to the manager's row, then its `site_id`: the manager's site |
-
-With `emp_id` unique and no claim filters, the path is returned with `exclude_restatements` on and
-off. The rule keeps the self join and discards only the same-row reading.
-
-### A.6.3 How general this is
-
-**Proven from the code, for any catalog:**
-
-- The rule only discards a realization in which a step starts on the same (dataset, columns)
-  definition that the previous step ended on (`realisable`). A realization that performs a self
-  join to another row never meets that condition, so the rule never discards it.
-- **Without claim filters, the rule never drops a path because of its self step.** A self step on
-  dataset D needs at least two definitions of A on D. Every pivot passes without filters.
-  1. If the previous step ended on a definition `e` of A on D, choose a self pivot that starts on a
-     different definition. One exists because there are at least two.
-  2. The self pivot ends on some definition `d`. If B appears on another dataset that A shares, the
-     next step can start there, so no meeting occurs. If B appears only on D, pivots exist from every
-     definition of A on D to B, so one starts on a definition other than `d`.
-
-  So some realization of the path never restates at the self step.
-
-**Checked exhaustively, for one catalog shape:** every combination of `unique` and `total` on the
-three definitions above, every `multiplicity` filter of up to two values, every single
-`match_existence` filter, and both orders: 8,192 requests in all. The path differed between
-`exclude_restatements` on and off in 12 of them. Every difference needed both a `multiplicity` and a
-`match_existence` filter. With no claim filters, including the `converging` order, there were none.
-This is evidence for one shape, not a proof for every catalog.
-
-**Counterexample with claim filters:** `emp_id` unique and total; `manager_id` not unique, not total;
-`site_id` unique, not total. Filters: `multiplicity: [1:many, many:1]`, `match_existence: [optional]`.
-
-| Step | Pivot | Multiplicity | Match existence | Passes filters |
-| --- | --- | --- | --- | --- |
-| Self | `emp_id → manager_id` | `many:1` | `optional` | yes |
-| Self | `manager_id → emp_id` | `1:many` | `always` | no |
-| Next | `emp_id → site_id` | `1:1` | `optional` | no |
-| Next | `manager_id → site_id` | `1:many` | `optional` | yes |
-
-The only realization that passes the filters is the same-row reading, `emp_id → manager_id` then
-`manager_id → site_id`, so the rule drops the path. The self join to the manager's row
-(`emp_id → site_id`) was already removed by the multiplicity filter. With
-`exclude_restatements: false` the path comes back, carried by the same-row reading, which means the
-employee's own site.
-
-So the rule never removes a self join itself. It can remove a self-join *path* when claim filters
-leave only the same-row reading, and then keeping the path would misrepresent the employee's site
-as the manager's.
-
-### A.6.4 Is a shorter alternative guaranteed? (deduction)
+### A.6.3 A shorter alternative is not guaranteed
 
 **Setup.** A path A → B → C over three different entities restates when every realization that
 passes the filters meets on one definition `b` of B on some dataset D. Take one such realization:
 step 1 is `a → b` on D, step 2 is `b → c` on D.
 
-**What follows for any catalog.** `a` and `c` are both definitions on D, so today's inferred model
-always has an entity link A–C with the pivot `a → c` on D. The alternative A → C **exists**. Whether
-it is **returned** depends on whether each condition the path passed also holds for that one step:
+**Today (inferred links).** `a` and `c` are both definitions on D, so an entity link A–C with the
+pivot `a → c` on D always exists. Whether A → C is returned depends on whether each condition the
+path passed also holds for that one step:
 
 | Request condition | A → C guaranteed to be returned? | Deduction |
 | --- | --- | --- |
@@ -248,12 +194,53 @@ it is **returned** depends on whether each condition the path passed also holds 
 | `link_kinds: "stated"` | No | A → C is returned only if A–C is stated, and sharing D doesn't imply that. |
 | Participants (legs) including B | No | A → C doesn't contain B, so it doesn't answer a request that requires B. |
 
-**Conclusion.** Today the drop is safe, with a shorter result guaranteed, only when none of the last
-three conditions applies. With a multiplicity filter, a stated-only request or B as a participant,
-the rule can return nothing although a path that passes the filters exists.
+**Stated links only.** The guarantee rested on one step: "`a` and `c` share D, so the link A–C
+exists." With only stated links, A–C exists only if someone states it, so dropping a restating path
+can always leave the caller with no result.
 
-**Under the new model there is no guarantee at all.** The guarantee rested on one step: "`a` and `c`
-share D, so the link A–C exists." With only stated links, A–C exists only if someone states it, so
-dropping a restating path can always leave the caller with no result. The cause of the rule, cliques
-created by inference (A.6.1a), also disappears, because stated links don't form cliques
-automatically.
+### A.6.4 Self joins
+
+Catalog: one table `hr.employee(emp_id, manager_id, site_id)` with two `employee` definitions
+(`emp_id`, `manager_id`) and one `site` definition. Path `employee → employee → site` with
+`self_links: true`.
+
+| Self step | Next step | Restates? | Reading |
+| --- | --- | --- | --- |
+| `emp_id → manager_id` | `manager_id → site_id` | Yes (meets on `manager_id`) | The site on the employee's own row: the employee's site |
+| `emp_id → manager_id` | `emp_id → site_id` | No | Join `manager_id = emp_id` to the manager's row, then its `site_id`: the manager's site |
+
+Today the rule discards the same-row reading and keeps the self join, so the path means the
+manager's site.
+
+**For any catalog (from the code):**
+
+- The rule only discards a realization in which a step starts on the same (dataset, columns)
+  definition that the previous step ended on. A realization that performs a self join to another
+  row never does, so the rule never discards it.
+- Without claim filters, the rule never drops a path because of its self step. A self step on
+  dataset D needs at least two definitions of A on D, and every pivot passes.
+  1. If the previous step ended on a definition `e` of A on D, a self pivot starting on another
+     definition exists.
+  2. The self pivot ends on some definition `d`. If B appears on another dataset that A shares, the
+     next step can start there. If B appears only on D, pivots exist from every definition of A on
+     D to B, so one starts on a definition other than `d`.
+
+**With claim filters (exhaustive check over the catalog above):** every combination of `unique` and
+`total` on the three definitions, every `multiplicity` filter of up to two values, every single
+`match_existence` filter, and both orders, 8,192 requests in all. The result differed between
+`exclude_restatements` on and off in 12 requests, each with both a `multiplicity` and a
+`match_existence` filter; none differed without claim filters. In those 12, the filters remove the
+self join and leave only the same-row reading, which the rule then drops. Example: `emp_id` unique
+and total; `manager_id` not unique, not total; `site_id` unique, not total; filters
+`multiplicity: [1:many, many:1]`, `match_existence: [optional]`.
+
+| Step | Pivot | Multiplicity | Match existence | Passes filters |
+| --- | --- | --- | --- | --- |
+| Self | `emp_id → manager_id` | `many:1` | `optional` | yes |
+| Self | `manager_id → emp_id` | `1:many` | `always` | no |
+| Next | `emp_id → site_id` | `1:1` | `optional` | no |
+| Next | `manager_id → site_id` | `1:many` | `optional` | yes |
+
+So today the rule's role for self joins is to stop the same-row reading from standing in for the
+manager's site. Under stated links, the self link ("An employee reports to one manager.") and the
+employee–site link state the meaning, and the agent writes the self join to the manager's row.
