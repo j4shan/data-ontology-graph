@@ -26,11 +26,11 @@ independently of any table. Today they don't, for four reasons.
    only one multiplicity and one match existence cover all of them, so claims that differ by
    description are lost.
 
-Example. The logical rule is *each apple is contained in at most one sold basket*. A warehouse
-table `apple_basket_hist` is an SCD Type 2 history: the same apple appears with two baskets at
-different times, each row valid over `[valid_from, valid_to)`. Taken as a whole, the table is
-`many:many`. As of any one instant, it follows `many:1`. If it also holds unsold baskets, it
-follows the rule only for rows where the basket was sold. Today an agent is told the link is both
+Example. The logical rule is *an apple is contained in at most one basket once the basket is
+sold*. A warehouse table `apple_basket_hist` is an SCD Type 2 history: the same apple appears with
+two baskets at different times, each row valid over `[valid_from, valid_to)`, because it was moved
+between unsold baskets before one was sold. Taken as a whole, the table is `many:many`. It follows
+`many:1` at any one instant, and across history only for rows whose basket was sold. Today an agent is told the link is both
 `many:1` (stated) and `many:many` (table), passes a to-one filter through the stated value, is sent
 to `apple_basket_hist` as the realizing dataset, and joins on `apple_id` with no date or status
 filter. A join on the natural key alone returns every version of the row and over-counts.
@@ -159,15 +159,25 @@ entity_relationships:
     multiplicity: 1:many
     match_existence: [optional, optional]
     dataset_ids: [sales.fact_order, logistics.shipment]
-- endpoints: [apple, sold_basket]
+- endpoints: [apple, basket]
   links:
   - entity_link_id: el_3Pw8
-    relation: An apple is sold in at most one basket.
-    condition: At any one point in time.
-    multiplicity: many:1               # apple → sold_basket
+    relation: An apple is sold in one basket.
+    condition: Only baskets that have been sold.
+    multiplicity: many:1               # apple → basket
     match_existence: [optional, always]
+    dataset_ids: [wh.apple_basket_hist, sales.basket_sale_item]
+  - entity_link_id: el_5Ry1
+    relation: An apple is held in one basket.
+    condition: At any one point in time.
+    multiplicity: many:1
+    match_existence: [optional, optional]
     dataset_ids: [wh.apple_basket_hist]
 ```
+
+The apple example shows the modelling rule for states: `basket` is the logical entity, and "sold"
+is a condition (a state of the basket), not a separate `sold_basket` entity. One pair carries two
+links with different conditions.
 
 ### 3.3 Writing a condition
 
@@ -182,7 +192,7 @@ These kinds cover the cases seen so far and can guide authors:
 | --- | --- | --- |
 | None | The claims always hold | (omit `condition`) |
 | Point in time | The claims hold at any one instant, not across history | "At any one point in time." |
-| Subset | The claims hold for a subset of the relationship or its instances | "Only for sold baskets." |
+| Subset or state | The claims hold for instances in a given state, or another subset | "Only baskets that have been sold." |
 | Population | Match existence holds for a subset of one entity | "Only orders that have shipped." |
 
 "Point in time" is separate from "subset" because it takes a parameter: a current-version filter
@@ -227,19 +237,28 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 | Link identity | `entity_link_id`, a short GUID or monotonically increasing sequence number, authored in the YAML. |
 | Direction | Taken from endpoint order: claims read from `endpoints[0]` to `endpoints[1]`. |
 | Condition and datasets | Independent. `dataset_ids` says where the link can be found; the condition doesn't depend on it. |
+| Link count | Growth in the number of links as entities are added, up to quadratic in the number of entities, is acceptable. |
+| Provenance | Not recorded in the current release. |
+| States and roles | A state such as "sold" is a condition on a link, not a separate logical entity: `basket` is the entity, "only baskets that have been sold" is the condition. |
 
 ### 4.2 Open
 
-1. **Path counts multiply.** With several links per pair, the number of paths is the product of the
-   link counts at each step. The result bounds, ranking and tie groups in
-   `system_design/functional.md` 2.3.6–2.3.7 need revisiting. Options: enumerate paths over entity
-   pairs and list the passing links at each step, or enumerate one path per combination of links.
-2. **Provenance.** Should a link record whether it was written by hand or accepted from a
-   pre-processing candidate, and who reviewed it?
-3. **Roles such as sold vs unsold basket.** Are roles modelled as separate logical entities, as a
-   condition on one link ("only for sold baskets"), or as role descriptions on definitions
-   (`graph-model.md` 1.9)?
-4. **ID form.** Short GUID or sequence number? A sequence number needs one place that assigns the
+1. **How `find_paths` presents several links per step.** This concerns the number of path
+   *results*, not the number of stored links. Today `find_paths` (`system_design/functional.md`
+   2.3.6) returns at most `limit` results (default 50, up to 200) of at most `max_links` steps
+   (default 2, up to 6), and counts, ranks and pages them. With several links per pair there are
+   two ways to present a route through entities:
+
+   | Option | Route A–B–C with 3 links A–B and 2 links B–C | Growth |
+   | --- | --- | --- |
+   | One result per route of entities; each step lists its passing links | 1 result | Same result counts as today |
+   | One result per combination of links | 3 × 2 = 6 results | Multiplies at every step: 3 links per pair over 4 steps gives 81 results for one route |
+
+   Recommendation: the first option. It keeps today's counts, bounds and paging, and the agent
+   chooses the link at each step from its relation and condition. One detail to settle: the
+   `converging` order spans steps, so a step should list only links that fit some converging
+   ordering of the whole route.
+2. **ID form.** Short GUID or sequence number? A sequence number needs one place that assigns the
    next value; a GUID can be generated by any author or pre-processing run without coordination.
 
 ## 5. Affected artifacts (not changed by this proposal)
