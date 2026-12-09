@@ -40,8 +40,8 @@ Build the AKG in a bounded two-phase spiral (**up to 2 iterations**):
 Work **top-down from `logical` to `physical`**, verifying every claim before writing the AKG:
 
 1. **Discover logical entities and stated relationships (`search`, `snapshot_info`):**
-   - Search business terms from the question (`kind: ["identity", "entity_relationship", "dataset", "column"]`).
-   - Capture `api_version` and `version` via `snapshot_info`.
+   - Batch `snapshot_info` together with initial business-term `search` calls using narrow `kind` (e.g., `["identity", "entity_relationship"]`, adding `"dataset"` or `"column"` only when needed) and `limit: 10`–`15` rather than the default `limit: 50` per kind.
+   - Capture `api_version` and `version` from `snapshot_info`.
 2. **Inspect logical neighborhood & multi-hop connectivity (`get_entity_links`, `find_paths`):**
    - Check both `stated` (`X<n>`) and dataset-inferred entity links.
    - Use `avoid_identity_ids` to exclude ubiquitous scoping/audit entities (`user`, `company`, `tenant`, `currency`) when searching for business paths—**never treat a hub-only coincidence path as a valid business solution**.
@@ -72,11 +72,12 @@ Using **only** the datasets, columns, grains, entity definitions, and edges alre
 
 ## Managing Large Responses & Token Efficiency
 
-- **Prefer ordered batching:** Combine independent `search`, `get_entity_links`, `get_entity_definitions`, `get_dataset`, and `get_relationship` calls into a single `data-ontology-graph-client batch '[...]'` (or `batch -` via stdin, up to 50 items) to avoid multi-turn round-trips.
-- **Filter wide or high-degree objects server-side:**
-  - Use `get_dataset` with `detail: "standard"` (omits `columns` and `entity_definitions`), or combine `detail: "standard"` with `column_names`, `column_query`, and/or `identity_ids` to retrieve only the needed slice inline.
-  - Use `get_entity_links` with `target_identity_ids` when checking links to specific candidate entities on high-degree hubs.
-  - Prefer compact navigation shapes during discovery: `view: "auto"` or `"aggregated"`, `detail: "essential"` or `"standard"`, `response_format: "table"`, and bounded `limit`.
+- **Prefer large heterogeneous ordered batching:** Combine independent calls across methods (`snapshot_info`, `search`, `get_entity_links`, `get_entity_definitions`, `get_dataset`, `get_relationship`) into a single `data-ontology-graph-client batch '[...]'` (or `batch -` via stdin, up to 50 items) to minimize LLM round-trips and cached-context re-reads.
+- **Filter payloads server-side to avoid bloated responses (especially inside batches):**
+  - `search`: Always pass narrow `kind` (e.g., `["identity", "entity_relationship"]` first, `"dataset"`/`"column"` only when needed) and `limit: 10`–`15` instead of the default `limit: 50` per kind.
+  - `get_dataset`: Default to `detail: "standard"` combined with `column_names`, `column_query`, and/or `identity_ids` during discovery and verification; fall back to unfiltered `detail: "full"` only on narrow tables or when a targeted column query misses.
+  - `get_entity_links`: Pass `target_identity_ids` when checking links to specific candidate entities on high-degree hubs.
+  - Navigation (`get_dataset_edges`, `get_entity_definitions`): Prefer `view: "auto"` or `"aggregated"`, `detail: "essential"` or `"standard"`, `response_format: "table"`, and bounded `limit`.
 - **Omit optional cosmetic AKG fields:** When authoring AKGs, omit optional descriptive arrays (`descriptor.synonyms`, `descriptor.tags`, `columns[].synonyms`) unless needed for disambiguation—never guess or copy partial slices into those fields.
 - **Stashed `>16 KB` responses:** When output exceeds `--stash-threshold` (default 16,384 bytes), `data-ontology-graph-client` writes the full JSON to `/tmp/...` and prints a compact wrapper:
   - Single call wrapper keys: `{"stashed": true, "path": "...", "bytes": N, "method": "graph.<m>", "summary": {...}}`; the stashed file contains `{"result": ...}`.

@@ -14,7 +14,7 @@ Each request sends one newline-terminated JSON-RPC 2.0 object over the Unix-doma
 {"jsonrpc":"2.0","id":1,"method":"graph.get_dataset","params":{"node_id":"DATASET_ID"}}
 ```
 
-The service returns `{"jsonrpc":"2.0","id":1,"result":...}` or `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":...}}`. `data` is optional. Nonempty ordered JSON-RPC 2.0 batch arrays of up to **50** requests are also accepted across all methods: items execute sequentially in exact request order, returning an ordered response array where per-item errors do not abort sibling items. Empty batch arrays and batches exceeding 50 requests fail with `-32600` (`Invalid Request`). Every request requires an `id`; notifications are rejected.
+The service returns `{"jsonrpc":"2.0","id":1,"result":...}` or `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":...}}`. `data` is optional. Nonempty ordered JSON-RPC 2.0 batch arrays of up to **50** requests are also accepted across all methods, returning an ordered response array in the exact request order (`response[i]` corresponds to `request[i]`) where per-item errors do not abort sibling items. Empty batch arrays and batches exceeding 50 requests fail with `-32600` (`Invalid Request`). Every request requires an `id`; notifications are rejected.
 
 When invoked via `data-ontology-graph-client`:
 - **Single call:** unwraps the envelope and prints `{"result": ...}` (or a stashed pointer `{"stashed": true, "path": "...", "bytes": N, "method": "graph.<m>", "summary": {...}}` whose stashed file holds `{"result": ...}`) on exit `0`, or `{"error": ...}` on exit `1`.
