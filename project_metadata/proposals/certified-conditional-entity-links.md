@@ -119,20 +119,28 @@ source was used.
    two entities appearing on one table, is pre-processed into stated YAML and reviewed before it
    enters the graph.
 3. **Information flows down.** An entity link's claims are authoritative. A dataset never
-   contributes a rival claim; it is listed as a dataset the link applies to, under the link's
-   condition.
+   contributes a rival claim.
+4. **Structured fields, free-text values.** The consumers are AI agents, which read text well. Each
+   link has a fixed set of fields, so it can be filtered, cited and validated, but the relation and
+   condition are free text, so authors can capture realistic business meaning without a predicate
+   language. This balances flexibility against schema complexity.
 
 ### 3.2 The entity link
 
-An entity link is structured, with free-form text values:
-
 | Field | Required | Meaning |
 | --- | --- | --- |
+| `entity_link_id` | yes | Stable unique ID, authored in the YAML: a short GUID or a monotonically increasing sequence number. Never reused or reassigned, so AKGs, path results and cursors can cite it across builds. |
 | `relation` | yes | One statement of how the entities relate, in active voice with an action verb (as `graph-model.md` 3.11 already recommends for descriptions). |
-| `condition` | no | Free text: when the claims hold. Absent means they hold unconditionally. |
-| `dataset_ids` | no | Datasets known to realize this link under `condition`. Absent means none are named; datasets can still be found through their entity definitions. |
-| `multiplicity` | yes | Read in the link's reading direction; `unknown` allowed. |
-| `match_existence` | yes | One value per endpoint; `unknown` allowed. |
+| `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
+| `dataset_ids` | no | Datasets where this link can be found. A pointer to help discovery: the claims and condition don't depend on which dataset is used. Absent means none are named; datasets can still be found through their entity definitions. |
+| `multiplicity` | yes | Read from `endpoints[0]` to `endpoints[1]`; `unknown` allowed. |
+| `match_existence` | yes | Two values, one per endpoint in endpoint order; `unknown` allowed. |
+
+**Direction comes from endpoint order.** Endpoints are written in ascending order of logical entity
+ID (`graph-model.md` 3.10), and claims are read from `endpoints[0]` to `endpoints[1]`, as 3.14 and
+3.15 already do. The relation text may name either endpoint as its grammatical subject; the claims
+always follow endpoint order. A self pair keeps 3.14's rule: `endpoints[0]` is the subject of the
+relation.
 
 Illustrative catalog shape (the 3.11 example plus the apple example):
 
@@ -140,45 +148,45 @@ Illustrative catalog shape (the 3.11 example plus the apple example):
 entity_relationships:
 - endpoints: [calendar_day, order]
   links:
-  - relation: An order is placed on one calendar day.
-    subject: order
-    multiplicity: many:1               # order → calendar_day
-    match_existence: {order: always, calendar_day: optional}
+  - entity_link_id: el_7Kq2
+    relation: An order is placed on one calendar day.
+    multiplicity: 1:many               # calendar_day → order
+    match_existence: [optional, always] # calendar_day, order
     dataset_ids: [sales.fact_order]
-  - relation: An order is shipped on one calendar day once it ships.
-    subject: order
-    condition: Only orders that have shipped have a ship date.
-    multiplicity: many:1
-    match_existence: {order: optional, calendar_day: optional}
-    dataset_ids: [sales.fact_order]
+  - entity_link_id: el_9Xm4
+    relation: An order is shipped on one calendar day once it ships.
+    condition: Only orders that have shipped.
+    multiplicity: 1:many
+    match_existence: [optional, optional]
+    dataset_ids: [sales.fact_order, logistics.shipment]
 - endpoints: [apple, sold_basket]
   links:
-  - relation: An apple is sold in at most one basket.
-    subject: apple
-    condition: >-
-      In a history table, holds for the rows valid at one point in time
-      (valid_from <= t < valid_to); only rows whose basket was sold.
-    multiplicity: many:1
-    match_existence: {apple: optional, sold_basket: always}
+  - entity_link_id: el_3Pw8
+    relation: An apple is sold in at most one basket.
+    condition: At any one point in time.
+    multiplicity: many:1               # apple → sold_basket
+    match_existence: [optional, always]
     dataset_ids: [wh.apple_basket_hist]
 ```
 
-`subject` and the per-endpoint form of `match_existence` address review notes 4.2 below. They are
-not part of the core proposal.
-
 ### 3.3 Writing a condition
 
-`condition` is free text, but these kinds cover the cases seen so far and can guide authors:
+A condition is written in business terms, not as a predicate on one table's columns, because it
+belongs to the link and not to any dataset. The agent maps it onto the columns of whichever dataset
+it uses. For example, "at any one point in time" becomes `valid_from <= t AND t < valid_to` on an
+SCD Type 2 table, or nothing at all on a current-state table.
+
+These kinds cover the cases seen so far and can guide authors:
 
 | Kind | Meaning | Example |
 | --- | --- | --- |
-| None | The claims hold on all rows | (omit `condition`) |
-| Row filter | The claims hold on rows that pass a fixed predicate | "only rows with `basket_status = 'sold'`"; "only `is_current = true`" |
-| As of | The claims hold within each point-in-time slice | "rows valid at one instant: `valid_from <= t < valid_to`" |
-| Population | Match existence holds for a subset of one entity | "only orders that have shipped" |
+| None | The claims always hold | (omit `condition`) |
+| Point in time | The claims hold at any one instant, not across history | "At any one point in time." |
+| Subset | The claims hold for a subset of the relationship or its instances | "Only for sold baskets." |
+| Population | Match existence holds for a subset of one entity | "Only orders that have shipped." |
 
-"As of" is a separate kind from "row filter" because it takes a parameter: `is_current = true`
-gives one slice, while an as-of condition says the claims hold for every `t`, which a historical
+"Point in time" is separate from "subset" because it takes a parameter: a current-version filter
+gives one instant, while the condition says the claims hold at every instant, which a historical
 query needs.
 
 ### 3.4 Effects on the graph service
@@ -187,18 +195,19 @@ query needs.
   merely share a dataset are no longer linked. They can still be reached physically through
   `get_dataset_edges` and `get_entity_definitions`, which this proposal doesn't change.
 - **Responses list links, not merged claims.** `get_entity_links` returns, for each related
-  entity, the links that pass the filters, each with its ID, `relation`, `condition`, claims and
-  `dataset_ids`. Calculated table claims are no longer reported on entity links.
-- **Filters test each link's own claims.** A link passes when its claims pass, and only passing
-  links are listed, so the caller sees exactly which statement matched. `link_kinds` is no longer
-  needed.
-- **Paths name their links.** Each step of a `find_paths` result names the link it uses, so an
-  agent knows which relation (placed vs shipped) and which condition apply.
+  entity, the links that pass the filters, each with its `entity_link_id`, `relation`, `condition`,
+  claims and `dataset_ids`. Calculated table claims are no longer reported on entity links.
+- **Filters test each link's own claims**, read in the direction of travel (mirrored when travelling
+  from `endpoints[1]`). A link passes when its claims pass, and only passing links are listed, so
+  the caller sees exactly which statement matched. `link_kinds` is no longer needed.
+- **Paths name their links.** Each step of a `find_paths` result names the `entity_link_id` it
+  uses, so an agent knows which relation (placed vs shipped) and which condition apply.
 - **Pivots and claim calculation for entity links are removed.** `step_multiplicity` and
   `step_match_existence` are no longer needed for entity links. The calculation for relationships
   between definitions of one entity (`graph-model.md` 3.2, 3.3) stays.
-- **Build validation.** Each `dataset_ids` entry must name an existing dataset that holds entity
-  definitions of both endpoints. Relations must be distinct within a pair.
+- **Build validation.** `entity_link_id` values are unique across the catalog. Each `dataset_ids`
+  entry names an existing dataset that holds entity definitions of both endpoints. Relations are
+  distinct within a pair.
 
 ### 3.5 Pre-processing implied knowledge
 
@@ -207,34 +216,31 @@ pre-processing step outside graph build proposes candidate links, for example fr
 entities that share a dataset and from their definitions' flags. A person reviews each candidate,
 writes its relation, condition and claims, and adds it to the YAML. Only reviewed links are built.
 
-## 4. Review notes and open questions
+## 4. Decisions and open questions
 
-1. **Link identity.** Several links per pair need a stable ID that AKGs, path results and cursors
-   can cite. Today there is one `relationship_id` per pair, and `graph-model.md` 3.11 rules out a
-   per-description identity. Options: a hash of pair and relation text (changes when the text is
-   edited), or an authored ID.
-2. **Reading direction.** A statement in active voice has a subject, and claims must be read from
-   it. Should each link name its `subject` (as sketched), or should claims always be read from
-   `endpoints[0]` with the relation text written to match? Self pairs already need a subject.
-3. **Conditions that depend on the dataset.** "As of valid time" applies to any history table, but
-   "`basket_status = 'sold'`" names one table's columns. If one link lists two datasets with
-   different conditions, a single `condition` is ambiguous. Options: require a separate link per
-   condition, or let each `dataset_ids` entry carry its own condition.
-4. **Free-text conditions can't be run.** An agent can read a condition but can't apply it to SQL
-   reliably, and neither the build nor the validator can check it. Should a later version add an
-   optional structured form (as-of columns, current-flag column, SQL predicate) next to the text?
-   Should the planned quality validator (`product/quality-validator.md`) check conditions?
-5. **Path counts multiply.** With several links per pair, the number of paths is the product of the
+### 4.1 Decided
+
+| Topic | Decision |
+| --- | --- |
+| Migration | Not a constraint. This is internal development; fixtures, schemas, contracts and code can all change. |
+| Free-text values | By design. Consumers are AI agents; structured fields with free-text `relation` and `condition` balance flexibility and complexity. No predicate language is planned. |
+| Link identity | `entity_link_id`, a short GUID or monotonically increasing sequence number, authored in the YAML. |
+| Direction | Taken from endpoint order: claims read from `endpoints[0]` to `endpoints[1]`. |
+| Condition and datasets | Independent. `dataset_ids` says where the link can be found; the condition doesn't depend on it. |
+
+### 4.2 Open
+
+1. **Path counts multiply.** With several links per pair, the number of paths is the product of the
    link counts at each step. The result bounds, ranking and tie groups in
-   `system_design/functional.md` 2.3.6–2.3.7 need revisiting.
-6. **Migration.** `tests/fixtures/lending` and `tests/fixtures/open_accessor` have no stated
-   relationships, so every entity link in them is inferred today and none would remain. Their
-   links must be pre-processed into stated YAML first. Who runs the pre-processing, and who certifies
-   its output?
-7. **Provenance.** Should a link record whether it was written by hand or accepted from a
+   `system_design/functional.md` 2.3.6–2.3.7 need revisiting. Options: enumerate paths over entity
+   pairs and list the passing links at each step, or enumerate one path per combination of links.
+2. **Provenance.** Should a link record whether it was written by hand or accepted from a
    pre-processing candidate, and who reviewed it?
-8. **Roles such as sold vs unsold basket.** Are roles modelled as separate logical entities, as
-   separate links with conditions, or as role descriptions on definitions (`graph-model.md` 1.9)?
+3. **Roles such as sold vs unsold basket.** Are roles modelled as separate logical entities, as a
+   condition on one link ("only for sold baskets"), or as role descriptions on definitions
+   (`graph-model.md` 1.9)?
+4. **ID form.** Short GUID or sequence number? A sequence number needs one place that assigns the
+   next value; a GUID can be generated by any author or pre-processing run without coordination.
 
 ## 5. Affected artifacts (not changed by this proposal)
 
