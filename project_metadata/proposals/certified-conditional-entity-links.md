@@ -314,12 +314,8 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 
 ### 6.2 Open
 
-1. **Service between phases.** Phase 1 replaces one stated relationship per pair with a list of
-   links, while today's endpoints read a single stated claim set per pair. Until phase 2, should the
-   endpoints keep running against an adapter (for example, the first link per pair), or may they be
-   broken temporarily?
-2. **Restatement exclusion.** Today `find_paths` drops paths whose consecutive steps meet on the same
+1. **Restatement exclusion.** Today `find_paths` drops paths whose consecutive steps meet on the same
    entity definition of one dataset. Without dataset pivots that rule has nothing to test. Is it
    dropped, or replaced by a rule on links?
-3. **AKG schema placement.** This draft puts the AKG schema in phase 2 because it is consumer-facing.
+2. **AKG schema placement.** This draft puts the AKG schema in phase 2 because it is consumer-facing.
    Move it to phase 1 if it counts as part of the data model.
