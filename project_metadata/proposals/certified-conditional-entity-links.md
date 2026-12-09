@@ -107,9 +107,7 @@ source was used.
   joining on the natural key alone returns every version
   ([InformationWeek](https://www.informationweek.com/data-management/slowly-changing-dimensions-are-not-always-as-easy-as-1-2-3)).
 
-## 3. Proposed change
-
-### 3.1 Principles
+## 3. Principles
 
 1. **Every entity pair may have several entity links.** Each link is one statement of how the two
    entities relate, with its own claims and condition. This replaces one claim set per pair
@@ -124,15 +122,24 @@ source was used.
    link has a fixed set of fields, so it can be filtered, cited and validated, but the relation and
    condition are free text, so authors can capture realistic business meaning without a predicate
    language. This balances flexibility against schema complexity.
+5. **States are conditions, not entities.** A state such as "sold" is a condition on a link: `basket`
+   is the logical entity, and "only baskets that have been sold" is the condition.
 
-### 3.2 The entity link
+The change is delivered in two phases. **Phase 1** changes the data model and data structures: the
+catalog YAML, its schema and validator models, the snapshot and its indexes, and build validation.
+**Phase 2** refactors the service endpoints and everything consumers see: request and response
+contracts, path search, the skill and the AKG schema.
+
+## 4. Phase 1: data model and data structures
+
+### 4.1 The entity link
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `entity_link_id` | yes | Stable unique ID, authored in the YAML: a short GUID or a monotonically increasing sequence number. Never reused or reassigned, so AKGs, path results and cursors can cite it across builds. |
+| `entity_link_id` | yes | Sequence number, unique within the catalog, authored in the YAML (4.3). |
 | `relation` | yes | One statement of how the entities relate, in active voice with an action verb (as `graph-model.md` 3.11 already recommends for descriptions). |
 | `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
-| `dataset_ids` | no | Datasets where this link can be found. A pointer to help discovery: the claims and condition don't depend on which dataset is used. Absent means none are named; datasets can still be found through their entity definitions. |
+| `dataset_ids` | no | Datasets where this link can be found. A pointer to help discovery: the claims and condition don't depend on which dataset is used. Absent means none are named. |
 | `multiplicity` | yes | Read from `endpoints[0]` to `endpoints[1]`; `unknown` allowed. |
 | `match_existence` | yes | Two values, one per endpoint in endpoint order; `unknown` allowed. |
 
@@ -142,18 +149,18 @@ ID (`graph-model.md` 3.10), and claims are read from `endpoints[0]` to `endpoint
 always follow endpoint order. A self pair keeps 3.14's rule: `endpoints[0]` is the subject of the
 relation.
 
-Illustrative catalog shape (the 3.11 example plus the apple example):
+Illustrative catalog shape:
 
 ```yaml
 entity_relationships:
 - endpoints: [calendar_day, order]
   links:
-  - entity_link_id: el_7Kq2
+  - entity_link_id: 1
     relation: An order is placed on one calendar day.
     multiplicity: 1:many               # calendar_day → order
     match_existence: [optional, always] # calendar_day, order
     dataset_ids: [sales.fact_order]
-  - entity_link_id: el_9Xm4
+  - entity_link_id: 2
     relation: An order is shipped on one calendar day once it ships.
     condition: Only orders that have shipped.
     multiplicity: 1:many
@@ -161,13 +168,13 @@ entity_relationships:
     dataset_ids: [sales.fact_order, logistics.shipment]
 - endpoints: [apple, basket]
   links:
-  - entity_link_id: el_3Pw8
+  - entity_link_id: 3
     relation: An apple is sold in one basket.
     condition: Only baskets that have been sold.
     multiplicity: many:1               # apple → basket
     match_existence: [optional, always]
     dataset_ids: [wh.apple_basket_hist, sales.basket_sale_item]
-  - entity_link_id: el_5Ry1
+  - entity_link_id: 4
     relation: An apple is held in one basket.
     condition: At any one point in time.
     multiplicity: many:1
@@ -175,18 +182,15 @@ entity_relationships:
     dataset_ids: [wh.apple_basket_hist]
 ```
 
-The apple example shows the modelling rule for states: `basket` is the logical entity, and "sold"
-is a condition (a state of the basket), not a separate `sold_basket` entity. One pair carries two
-links with different conditions.
+The apple pair carries two links with different conditions. "Sold" is a condition on the `basket`
+entity, not a separate `sold_basket` entity.
 
-### 3.3 Writing a condition
+### 4.2 Writing a condition
 
 A condition is written in business terms, not as a predicate on one table's columns, because it
 belongs to the link and not to any dataset. The agent maps it onto the columns of whichever dataset
 it uses. For example, "at any one point in time" becomes `valid_from <= t AND t < valid_to` on an
 SCD Type 2 table, or nothing at all on a current-state table.
-
-These kinds cover the cases seen so far and can guide authors:
 
 | Kind | Meaning | Example |
 | --- | --- | --- |
@@ -195,11 +199,63 @@ These kinds cover the cases seen so far and can guide authors:
 | Subset or state | The claims hold for instances in a given state, or another subset | "Only baskets that have been sold." |
 | Population | Match existence holds for a subset of one entity | "Only orders that have shipped." |
 
-"Point in time" is separate from "subset" because it takes a parameter: a current-version filter
-gives one instant, while the condition says the claims hold at every instant, which a historical
-query needs.
+"Point in time" is separate from "subset or state" because it takes a parameter: a current-version
+filter gives one instant, while the condition says the claims hold at every instant, which a
+historical query needs.
 
-### 3.4 Effects on the graph service
+### 4.3 Link identity
+
+`entity_link_id` is a sequence number written in the YAML, not assigned at build time.
+
+- **One place assigns it.** A build reads exactly one cross-entity relationship collection file
+  (`resources/schema/intermediary-directory.schema.json`; `product/functional.md` 2.2.2), so the
+  next number is one more than the largest in that file. The graph is immutable and maps every
+  object from YAML fields, so no service or counter is needed.
+- **Collisions are caught.** If two authors or pre-processing runs pick the same number on separate
+  branches, build validation rejects the duplicate, and a merge of the file usually shows it first.
+- **Not assigned by position.** Numbering links by their position at build time would renumber them
+  whenever a link is added or removed. Authoring the number keeps it stable across builds, so AKGs
+  and path results can cite it.
+- **Not reused.** A deleted link's number is not given to a new link, so an earlier citation never
+  points to a different statement.
+
+### 4.4 Snapshot and indexes
+
+- The cross-entity relationship index maps each unordered pair to its list of links, and each
+  `entity_link_id` to its link.
+- The index exposes the number of entity links as well as the number of pairs. Reporting it in
+  `snapshot_info` (today `entity_relationship_count`, which counts pairs) is a contract change and
+  belongs to phase 2.
+- The structures that infer entity links from datasets are not part of the published knowledge.
+  They are removed from the query layer in phase 2 (5.2).
+
+### 4.5 Build validation
+
+- Every link has `entity_link_id`, `relation`, `multiplicity` and `match_existence`.
+- `entity_link_id` values are unique across the catalog.
+- Relations are distinct within a pair, and a pair appears once.
+- Each `dataset_ids` entry names an existing dataset that holds entity definitions of both
+  endpoints.
+
+### 4.6 Pre-processing implied knowledge
+
+Knowledge that the graph infers today becomes an input to authoring, not a graph feature. A
+pre-processing step outside graph build proposes candidate links, for example from pairs of
+entities that share a dataset and from their definitions' flags. A person reviews each candidate,
+writes its relation, condition and claims, and adds it to the YAML. Only reviewed links are built.
+
+### 4.7 Phase 1 artifacts
+
+- `project_metadata/product/graph-model.md` 3.10–3.17
+- `resources/schema/intermediary.schema.json` and its validator models
+- `src/data_ontology_graph/model/entity_relationship.py` and the snapshot that builds its index
+- Build validation
+- `tests/fixtures/*`: stated links added for every pair that is linked today only by inference
+  (`lending` and `open_accessor` have none stated), and the model and validation tests
+
+## 5. Phase 2: service endpoints
+
+### 5.1 Behaviour
 
 - **No inferred links.** `get_entity_links` and `find_paths` use only stated links. Entities that
   merely share a dataset are no longer linked. They can still be reached physically through
@@ -210,66 +266,60 @@ query needs.
 - **Filters test each link's own claims**, read in the direction of travel (mirrored when travelling
   from `endpoints[1]`). A link passes when its claims pass, and only passing links are listed, so
   the caller sees exactly which statement matched. `link_kinds` is no longer needed.
-- **Paths name their links.** Each step of a `find_paths` result names the `entity_link_id` it
-  uses, so an agent knows which relation (placed vs shipped) and which condition apply.
-- **Pivots and claim calculation for entity links are removed.** `step_multiplicity` and
-  `step_match_existence` are no longer needed for entity links. The calculation for relationships
-  between definitions of one entity (`graph-model.md` 3.2, 3.3) stays.
-- **Build validation.** `entity_link_id` values are unique across the catalog. Each `dataset_ids`
-  entry names an existing dataset that holds entity definitions of both endpoints. Relations are
-  distinct within a pair.
+- **`find_paths` results are identified and counted by their ordered entities.** A result is one
+  route through logical entities. Each step lists every link between those two entities that passes
+  the filters, and the agent chooses among them from their relation and condition. Several links at
+  a step don't create extra results, so `total`, `limit`, ranking, tie groups and cursors count
+  routes, as today (`system_design/functional.md` 2.3.6). A route is kept when every step has at
+  least one passing link. With the `converging` order, which spans steps, a step lists only links
+  that fit some converging ordering of the whole route.
 
-### 3.5 Pre-processing implied knowledge
+### 5.2 Removed
 
-Knowledge that the graph infers today becomes an input to authoring, not a graph feature. A
-pre-processing step outside graph build proposes candidate links, for example from pairs of
-entities that share a dataset and from their definitions' flags. A person reviews each candidate,
-writes its relation, condition and claims, and adds it to the YAML. Only reviewed links are built.
+- Pivots, the `EntityLinks` structure that infers links from shared datasets, and the claim
+  calculation for entity links (`step_multiplicity`, `step_match_existence`). The calculation for
+  relationships between definitions of one entity (`graph-model.md` 3.2, 3.3) stays.
+- Restatement exclusion (`exclude_restatements`), which is defined on dataset pivots. Whether a
+  replacement is needed is open (6.2).
 
-## 4. Decisions and open questions
+### 5.3 Phase 2 artifacts
 
-### 4.1 Decided
+- `project_metadata/product/graph-navigation.md` (entity links, path and link filters)
+- `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.8;
+  `non_functional.md` 1.5
+- `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
+  (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
+  `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/rpc/`
+- `skills/query-graph-api/` (SKILL.md and `references/graph-api.md`)
+- `resources/schema/akg.schema.json` (AKG logical links cite `entity_link_id`) and its validator
+  model
+- Response fixtures (`tests/fixtures/*/responses.jsonl`) and the entity link and path tests
+
+## 6. Decisions and open questions
+
+### 6.1 Decided
 
 | Topic | Decision |
 | --- | --- |
 | Migration | Not a constraint. This is internal development; fixtures, schemas, contracts and code can all change. |
 | Free-text values | By design. Consumers are AI agents; structured fields with free-text `relation` and `condition` balance flexibility and complexity. No predicate language is planned. |
-| Link identity | `entity_link_id`, a short GUID or monotonically increasing sequence number, authored in the YAML. |
+| Link identity | `entity_link_id`, a sequence number authored in the single cross-entity relationship file, unique and never reused (4.3). |
 | Direction | Taken from endpoint order: claims read from `endpoints[0]` to `endpoints[1]`. |
 | Condition and datasets | Independent. `dataset_ids` says where the link can be found; the condition doesn't depend on it. |
 | Link count | Growth in the number of links as entities are added, up to quadratic in the number of entities, is acceptable. |
 | Provenance | Not recorded in the current release. |
-| States and roles | A state such as "sold" is a condition on a link, not a separate logical entity: `basket` is the entity, "only baskets that have been sold" is the condition. |
+| States and roles | A state such as "sold" is a condition on a link, not a separate logical entity. |
+| `find_paths` results | Identified and counted by their ordered entities; each step lists its passing links (5.1). |
+| Phasing | Phase 1: data model and data structures. Phase 2: service endpoints and consumer-facing contracts. |
 
-### 4.2 Open
+### 6.2 Open
 
-1. **How `find_paths` presents several links per step.** This concerns the number of path
-   *results*, not the number of stored links. Today `find_paths` (`system_design/functional.md`
-   2.3.6) returns at most `limit` results (default 50, up to 200) of at most `max_links` steps
-   (default 2, up to 6), and counts, ranks and pages them. With several links per pair there are
-   two ways to present a route through entities:
-
-   | Option | Route A–B–C with 3 links A–B and 2 links B–C | Growth |
-   | --- | --- | --- |
-   | One result per route of entities; each step lists its passing links | 1 result | Same result counts as today |
-   | One result per combination of links | 3 × 2 = 6 results | Multiplies at every step: 3 links per pair over 4 steps gives 81 results for one route |
-
-   Recommendation: the first option. It keeps today's counts, bounds and paging, and the agent
-   chooses the link at each step from its relation and condition. One detail to settle: the
-   `converging` order spans steps, so a step should list only links that fit some converging
-   ordering of the whole route.
-2. **ID form.** Short GUID or sequence number? A sequence number needs one place that assigns the
-   next value; a GUID can be generated by any author or pre-processing run without coordination.
-
-## 5. Affected artifacts (not changed by this proposal)
-
-- `project_metadata/product/graph-model.md` 3.10–3.17
-- `project_metadata/product/graph-navigation.md` (entity links, path and link filters)
-- `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12; `non_functional.md` 1.5
-- `resources/schema/intermediary.schema.json` (catalog) and `resources/schema/akg.schema.json` (AKG
-  logical links), with their validator models
-- `src/data_ontology_graph/model/entity_relationship.py`, `src/data_ontology_graph/model/derivation.py`,
-  `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/service/contracts.py`,
-  `src/data_ontology_graph/service/read.py`
-- `skills/query-graph-api/` (SKILL.md and `references/graph-api.md`)
-- `tests/fixtures/*` and the tests that cover entity links and paths
+1. **Service between phases.** Phase 1 replaces one stated relationship per pair with a list of
+   links, while today's endpoints read a single stated claim set per pair. Until phase 2, should the
+   endpoints keep running against an adapter (for example, the first link per pair), or may they be
+   broken temporarily?
+2. **Restatement exclusion.** Today `find_paths` drops paths whose consecutive steps meet on the same
+   entity definition of one dataset. Without dataset pivots that rule has nothing to test. Is it
+   dropped, or replaced by a rule on links?
+3. **AKG schema placement.** This draft puts the AKG schema in phase 2 because it is consumer-facing.
+   Move it to phase 1 if it counts as part of the data model.
