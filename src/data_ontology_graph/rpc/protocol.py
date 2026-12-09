@@ -23,6 +23,7 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 RESOURCE_NOT_FOUND = -32004
+MAX_BATCH_SIZE = 50
 
 
 class JsonRpcDispatcher:
@@ -39,7 +40,22 @@ class JsonRpcDispatcher:
             "graph.find_paths": self._find_paths,
         }
 
-    def dispatch(self, message: object, cancel_event: Event | None = None) -> dict[str, Any]:
+    def dispatch(
+        self, message: object, cancel_event: Event | None = None
+    ) -> dict[str, Any] | list[dict[str, Any]]:
+        if isinstance(message, list):
+            if not message:
+                return error_response(None, INVALID_REQUEST, "Batch request must not be empty")
+            if len(message) > MAX_BATCH_SIZE:
+                return error_response(
+                    None,
+                    INVALID_REQUEST,
+                    f"Batch size exceeds maximum of {MAX_BATCH_SIZE}",
+                )
+            return [self.dispatch_one(item, cancel_event) for item in message]
+        return self.dispatch_one(message, cancel_event)
+
+    def dispatch_one(self, message: object, cancel_event: Event | None = None) -> dict[str, Any]:
         if not isinstance(message, dict):
             return error_response(None, INVALID_REQUEST, "Invalid Request")
         if "id" not in message:
@@ -95,7 +111,13 @@ class JsonRpcDispatcher:
 
     def _get_dataset(self, params: dict[str, Any]) -> Any:
         request = DatasetRequest.model_validate(params)
-        return self.service.get_dataset(request.node_id)
+        return self.service.get_dataset(
+            request.node_id,
+            detail=request.detail,
+            column_names=request.column_names,
+            column_query=request.column_query,
+            identity_ids=request.identity_ids,
+        )
 
     def _get_relationship(self, params: dict[str, Any]) -> Any:
         request = RelationshipRequest.model_validate(params)

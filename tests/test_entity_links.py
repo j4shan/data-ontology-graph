@@ -121,3 +121,58 @@ def test_stated_claims_are_read_from_the_requested_logical_entity(stated_service
     assert (from_click.multiplicity, from_click.match_existence,
             from_click.reverse_match_existence) == ("many:1", "always", "optional")
     assert item("employee_identity", "employee_identity").unknown_fields == ["match_existence"]
+
+
+def test_target_identity_ids_filter_and_cursor_binding(stated_service) -> None:
+    filtered = links(
+        stated_service,
+        "impression_identity",
+        target_identity_ids=["click_identity", "campaign_identity", "click_identity"],
+    )
+    assert filtered.link_count == 2
+    assert others(filtered) == ["campaign_identity", "click_identity"]
+    assert filtered.truncated is False and filtered.next_cursor is None
+
+    # Registered target with no link yields an empty result
+    none_linked = links(stated_service, "impression_identity", target_identity_ids=["employee_identity"])
+    assert none_linked.link_count == 0 and none_linked.links == []
+
+    # Self-link can be queried explicitly via target_identity_ids=[identity_id]
+    self_only = links(stated_service, "employee_identity", target_identity_ids=["employee_identity"])
+    assert others(self_only) == ["employee_identity"]
+
+    # Cursor binds target_identity_ids
+    first = links(
+        stated_service,
+        "impression_identity",
+        target_identity_ids=["campaign_identity", "click_identity"],
+        limit=1,
+    )
+    assert others(first) == ["campaign_identity"] and first.next_cursor is not None
+    second = links(
+        stated_service,
+        "impression_identity",
+        target_identity_ids=["campaign_identity", "click_identity"],
+        limit=1,
+        cursor=first.next_cursor,
+    )
+    assert others(second) == ["click_identity"] and second.next_cursor is None
+    with pytest.raises(ValueError, match="cursor does not match"):
+        links(
+            stated_service,
+            "impression_identity",
+            target_identity_ids=["click_identity"],
+            limit=1,
+            cursor=first.next_cursor,
+        )
+
+    # Unknown target raises KeyError; overlapping avoid & target raises ValidationError
+    with pytest.raises(KeyError, match="unknown identity"):
+        links(stated_service, "impression_identity", target_identity_ids=["missing_identity"])
+    with pytest.raises(ValueError, match="disjoint"):
+        links(
+            stated_service,
+            "impression_identity",
+            target_identity_ids=["click_identity"],
+            avoid_identity_ids=["click_identity"],
+        )

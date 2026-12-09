@@ -102,6 +102,30 @@ class EntityDefinitionsRequest(ContractModel):
 
 class DatasetRequest(ContractModel):
     node_id: str = Field(min_length=1)
+    detail: Detail = "full"
+    column_names: list[Annotated[str, Field(min_length=1)]] | None = Field(default=None, min_length=1)
+    column_query: str | None = Field(default=None, min_length=1)
+    identity_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(default=None, min_length=1)
+
+    @field_validator("column_query")
+    @classmethod
+    def non_blank_column_query(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("column_query must not be blank")
+        return stripped
+
+    @field_validator("column_names")
+    @classmethod
+    def unique_column_names(cls, values: list[str] | None) -> list[str] | None:
+        return list(dict.fromkeys(values)) if values is not None else None
+
+    @field_validator("identity_ids")
+    @classmethod
+    def canonical_identities(cls, values: list[str] | None) -> list[str] | None:
+        return sorted(set(values)) if values is not None else None
 
 
 class RelationshipRequest(ContractModel):
@@ -201,14 +225,22 @@ class EntityLinksRequest(ContractModel):
     link_kinds: Literal["all", "stated"] = "all"
     multiplicity: list[Multiplicity] | None = Field(default=None, min_length=1, max_length=5)
     match_existence: list[MatchExistence] | None = Field(default=None, min_length=1, max_length=3)
-    avoid_identity_ids: list[str] = Field(default_factory=list, max_length=50)
+    avoid_identity_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list, max_length=50)
+    target_identity_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list, max_length=50)
     limit: int = Field(default=200, ge=1, le=1000)
     cursor: str | None = None
 
+    @field_validator("target_identity_ids")
+    @classmethod
+    def canonical_targets(cls, values: list[str]) -> list[str]:
+        return sorted(set(values))
+
     @model_validator(mode="after")
-    def requested_entity_is_not_avoided(self) -> "EntityLinksRequest":
+    def consistent_filters(self) -> "EntityLinksRequest":
         if self.identity_id in self.avoid_identity_ids:
             raise ValueError("avoid_identity_ids must not contain identity_id")
+        if set(self.target_identity_ids) & set(self.avoid_identity_ids):
+            raise ValueError("target_identity_ids and avoid_identity_ids must be disjoint")
         return self
 
 
@@ -242,17 +274,28 @@ class AggregatedEntityDefinitionsResponse(EntityDefinitionsSelection):
 
 
 class DatasetDetail(ContractModel):
-    """The navigation dataset record with every field (system design 2.4.4)."""
+    """The dataset lookup record at the requested detail and filter projection (system design 2.4.4)."""
 
     snapshot: SnapshotInfo
     node_id: str
     qualified_name: str
     accessor: dict[str, Any]
-    grain: dict[str, Any] | Unknown
-    descriptor: dict[str, Any]
-    unknown_fields: list[str]
-    columns: list[dict[str, Any]]
-    entity_definitions: list[dict[str, Any]]
+    grain: dict[str, Any] | Unknown | None = None
+    descriptor: dict[str, Any] | None = None
+    unknown_fields: list[str] | None = None
+    columns: list[dict[str, Any]] | None = None
+    entity_definitions: list[dict[str, Any]] | None = None
+    column_count: int
+    entity_definition_count: int
+    filtered: bool
+
+    @model_serializer(mode="wrap")
+    def omit_unselected_fields(self, handler):
+        data = handler(self)
+        for key in ("grain", "descriptor", "unknown_fields", "columns", "entity_definitions"):
+            if key in data and data[key] is None:
+                del data[key]
+        return data
 
 
 class RelationshipDetail(ContractModel):

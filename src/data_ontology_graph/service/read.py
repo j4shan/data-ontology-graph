@@ -26,6 +26,7 @@ from data_ontology_graph.service.contracts import (
     DatasetDetail,
     DatasetEdgesRequest,
     DatasetEdgesResponse,
+    DatasetRequest,
     EntityDefinitionsRequest,
     EntityDefinitionsResponse,
     EntityLinksRequest,
@@ -63,7 +64,7 @@ from data_ontology_graph.service.tables import (
     collection,
     to_table,
 )
-from data_ontology_graph.service.views import COLUMN_FIELDS, View, definition_label, pick
+from data_ontology_graph.service.views import COLUMN_FIELDS, DEFINITION_FIELDS, Detail, View, definition_label, pick
 
 
 def _cursor_scope(request: ContractModel, method: str) -> str:
@@ -234,9 +235,70 @@ class GraphReadService:
             truncated=len(selected) < dataset_count,
         )
 
-    def get_dataset(self, node_id: str) -> DatasetDetail:
-        self._node(node_id)
-        return DatasetDetail(snapshot=self.snapshot_info(), **self._dataset_record(node_id, "full"))
+    def get_dataset(
+        self,
+        node_id: str,
+        *,
+        detail: Detail = "full",
+        column_names: list[str] | None = None,
+        column_query: str | None = None,
+        identity_ids: list[str] | None = None,
+    ) -> DatasetDetail:
+        request = DatasetRequest(
+            node_id=node_id,
+            detail=detail,
+            column_names=column_names,
+            column_query=column_query,
+            identity_ids=identity_ids,
+        )
+        node = self._node(request.node_id)
+        if request.identity_ids is not None:
+            for identity_id in request.identity_ids:
+                self._identity(identity_id)
+
+        added_dataset_fields: list[str] = []
+        if request.column_names is not None or request.column_query is not None:
+            added_dataset_fields.append("columns")
+        if request.identity_ids is not None:
+            added_dataset_fields.append("entity_definitions")
+
+        added_fields: dict[str, list[str]] = {}
+        if added_dataset_fields:
+            added_fields["dataset"] = added_dataset_fields
+        if request.identity_ids is not None and request.detail != "full":
+            added_fields["entity_definition"] = list(DEFINITION_FIELDS)
+
+        view = View.resolve(request.detail, added_fields or None)
+        record = pick(self._dataset_field_values(request.node_id, view), view.record_fields())
+
+        if "columns" in record and (request.column_names is not None or request.column_query is not None):
+            wanted_names = set(request.column_names or ())
+            needle = request.column_query.casefold() if request.column_query is not None else None
+            record["columns"] = [
+                column for column in record["columns"]
+                if _column_matches(column, wanted_names, needle)
+            ]
+
+        if "entity_definitions" in record and request.identity_ids is not None:
+            wanted_identities = set(request.identity_ids)
+            record["entity_definitions"] = [
+                definition for definition in record["entity_definitions"]
+                if definition["identity_id"] in wanted_identities
+            ]
+
+        is_filtered = (
+            request.detail != "full"
+            or request.column_names is not None
+            or request.column_query is not None
+            or request.identity_ids is not None
+        )
+        return DatasetDetail(
+            snapshot=self.snapshot_info(),
+            **record,
+            column_count=len(node.columns),
+            entity_definition_count=len(node.entity_definitions),
+            filtered=is_filtered,
+        )
 
     def get_relationship(
         self,
@@ -448,6 +510,8 @@ class GraphReadService:
         identity = self._identity(request.identity_id)
         for avoided in request.avoid_identity_ids:
             self._identity(avoided)
+        for target in request.target_identity_ids:
+            self._identity(target)
         query = entity_paths.PathQuery(
             source=request.identity_id,
             target=request.identity_id,
@@ -458,6 +522,9 @@ class GraphReadService:
             avoid=frozenset(request.avoid_identity_ids),
         )
         linked = entity_paths.linked_entities(self.index.entity_links, query)
+        if request.target_identity_ids:
+            targets = set(request.target_identity_ids)
+            linked = [other for other in linked if other in targets]
         scope = _cursor_scope(request, "get_entity_links")
         offset = _cursor_offset(request.cursor, self.index.fingerprint, scope, "get_entity_links")
         if request.cursor is not None and offset >= len(linked):
@@ -494,8 +561,11 @@ class GraphReadService:
             raise KeyError(f"unknown dataset {node_id}") from error
 
     def _edge(self, edge_id: str) -> JoinRelationship:
+        canonical = ids.canonical_edge_id(edge_id)
+        if canonical is None:
+            raise KeyError(f"unknown relationship {edge_id}")
         try:
-            return self.index.memberships.relationship(edge_id)
+            return self.index.memberships.relationship(canonical)
         except KeyError as error:
             raise KeyError(f"unknown relationship {edge_id}") from error
 
@@ -741,6 +811,21 @@ def _definition_payload(
         "effective_description": effective[0] if effective else None,
         "description_source": effective[1] if effective else None,
     }
+
+
+def _column_matches(column: dict[str, Any], wanted_names: set[str], needle: str | None) -> bool:
+    if wanted_names and column["name"] in wanted_names:
+        return True
+    if needle is not None:
+        haystacks = (
+            column.get("name") or "",
+            column.get("description") or "",
+            column.get("value_description") or "",
+            *(column.get("synonyms") or ()),
+        )
+        if any(needle in text.casefold() for text in haystacks):
+            return True
+    return False
 
 
 def _claims_from(relationship: EntityRelationship, identity_id: str) -> dict[str, object]:

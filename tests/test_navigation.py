@@ -170,3 +170,31 @@ def test_traversal_reports_unknown_claims_relative_to_direction(example_service)
     assert listed["match_existence"] == "unknown"
     [edge_from_b] = edge_records(service.get_dataset_edges("dataset_b"))
     assert edge_from_b["reverse_match_existence"] == "unknown"
+
+
+def test_get_relationship_accepts_reversed_ordinals_and_returns_canonical_edge_id(example_service) -> None:
+    service = example_service
+    [listed] = edge_records(service.get_dataset_edges("dataset_a"))
+    canonical_id = listed["edge_id"]
+    left, right = canonical_id.split("-")
+    reversed_id = f"{right}-{left}"
+    assert reversed_id != canonical_id
+
+    canonical = service.get_relationship(canonical_id).model_dump(mode="json")
+    via_reversed = service.get_relationship(reversed_id).model_dump(mode="json")
+    assert via_reversed == canonical
+    assert via_reversed["edge_id"] == canonical_id
+
+    canonical_from_b = service.get_relationship(
+        canonical_id, "dataset_b", from_dataset_columns=["d1", "d2"],
+    ).model_dump(mode="json")
+    reversed_from_b = service.get_relationship(
+        reversed_id, "dataset_b", from_dataset_columns=["d1", "d2"],
+    ).model_dump(mode="json")
+    assert reversed_from_b == canonical_from_b
+    assert reversed_from_b["edge_id"] == canonical_id
+
+    with pytest.raises(KeyError, match="unknown relationship"):
+        service.get_relationship(f"{left}-{left}")
+    with pytest.raises(KeyError, match="unknown relationship"):
+        service.get_relationship("D999-D1")

@@ -6,6 +6,7 @@ import pytest
 from data_ontology_graph.rpc.protocol import (
     INVALID_PARAMS,
     INVALID_REQUEST,
+    MAX_BATCH_SIZE,
     METHOD_NOT_FOUND,
     RESOURCE_NOT_FOUND,
     JsonRpcDispatcher,
@@ -29,6 +30,12 @@ ERRORS = [
     ("lending", "graph.search", {"query": "customer", "kind": []}, INVALID_PARAMS),
     # Lookup.
     ("lending", "graph.get_dataset", {"node_id": "missing"}, RESOURCE_NOT_FOUND),
+    ("lending", "graph.get_dataset", {"node_id": ACCOUNT, "identity_ids": ["missing_identity"]},
+     RESOURCE_NOT_FOUND),
+    *_cases("lending", "graph.get_dataset", {"node_id": ACCOUNT}, INVALID_PARAMS,
+            {"detail": "verbose"}, {"column_names": []}, {"column_names": [""]},
+            {"column_query": ""}, {"column_query": "   "},
+            {"identity_ids": []}, {"identity_ids": [""]}),
     ("lending", "graph.get_relationship", {"edge_id": LOAN_ACCOUNT, "from_node_id": "missing"},
      INVALID_PARAMS),
     # Directed edges: presentation, bounds, and source filters.
@@ -55,9 +62,14 @@ ERRORS = [
             {"response_format": "invalid"}, {"unexpected": True}),
     # Entity links.
     ("stated", "graph.get_entity_links", {"identity_id": "missing_identity"}, RESOURCE_NOT_FOUND),
+    ("stated", "graph.get_entity_links",
+     {"identity_id": "click_identity", "target_identity_ids": ["missing_identity"]},
+     RESOURCE_NOT_FOUND),
     *_cases("stated", "graph.get_entity_links", {"identity_id": "click_identity"}, INVALID_PARAMS,
             {"link_kinds": "inferred"}, {"limit": 0}, {"multiplicity": []},
-            {"avoid_identity_ids": ["click_identity"]}, {"cursor": "invalid"}),
+            {"avoid_identity_ids": ["click_identity"]}, {"target_identity_ids": [""]},
+            {"avoid_identity_ids": ["impression_identity"], "target_identity_ids": ["impression_identity"]},
+            {"cursor": "invalid"}),
     # Path search.
     *_cases("stated", "graph.find_paths",
             {"source_identity_id": "click_identity", "target_identity_id": "order_identity"}, INVALID_PARAMS,
@@ -167,5 +179,87 @@ def test_second_singleton_cannot_replace_active_socket(lending_service) -> None:
                 assert response["result"]["node_count"] == 5
             finally:
                 await first.close()
+
+    asyncio.run(exercise())
+
+
+def test_dispatcher_ordered_batch_preserves_order_isolates_errors_and_enforces_bounds(lending_service) -> None:
+    dispatcher = JsonRpcDispatcher(lending_service)
+    empty = dispatcher.dispatch([])
+    assert empty["error"]["code"] == INVALID_REQUEST
+
+    oversized = dispatcher.dispatch(
+        [{"jsonrpc": "2.0", "id": i, "method": "graph.snapshot_info", "params": {}}
+         for i in range(MAX_BATCH_SIZE + 1)]
+    )
+    assert oversized["error"]["code"] == INVALID_REQUEST
+
+    reversed_edge = "-".join(reversed(LOAN_ACCOUNT.split("-")))
+    batch = [
+        {"jsonrpc": "2.0", "id": "a", "method": "graph.snapshot_info", "params": {}},
+        {"jsonrpc": "2.0", "id": "b", "method": "graph.get_dataset",
+         "params": {"node_id": "missing"}},
+        {"jsonrpc": "2.0", "id": "c", "method": "graph.get_dataset",
+         "params": {"node_id": ACCOUNT, "detail": "standard"}},
+        {"jsonrpc": "2.0", "method": "graph.snapshot_info", "params": {}},
+        [{"jsonrpc": "2.0", "id": "nested", "method": "graph.snapshot_info", "params": {}}],
+        {"jsonrpc": "2.0", "id": "d", "method": "graph.get_relationship",
+         "params": {"edge_id": reversed_edge}},
+    ]
+    responses = dispatcher.dispatch(batch)
+    assert isinstance(responses, list) and len(responses) == len(batch)
+    assert responses[0]["id"] == "a" and responses[0]["result"]["api_version"] == "1"
+    assert responses[1]["id"] == "b" and responses[1]["error"]["code"] == RESOURCE_NOT_FOUND
+    assert responses[2]["id"] == "c" and responses[2]["result"]["filtered"] is True
+    assert "columns" not in responses[2]["result"]
+    assert responses[3]["error"]["code"] == INVALID_REQUEST
+    assert responses[4]["error"]["code"] == INVALID_REQUEST
+    assert responses[5]["id"] == "d" and responses[5]["result"]["edge_id"] == LOAN_ACCOUNT
+
+
+def test_unix_socket_ordered_batch_executes_mixed_and_navigation_calls(lending_service) -> None:
+    import json
+
+    async def raw_send(socket_path, payload):
+        reader, writer = await asyncio.open_unix_connection(str(socket_path))
+        try:
+            writer.write(json.dumps(payload, separators=(",", ":")).encode("utf-8") + b"\n")
+            await writer.drain()
+            line = await reader.readline()
+            return json.loads(line)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def exercise() -> None:
+        with temporary_socket_path() as socket_path:
+            server = GraphUnixServer(lending_service, socket_path)
+            await server.start()
+            try:
+                assert (await raw_send(socket_path, []))["error"]["code"] == INVALID_REQUEST
+                too_many = [
+                    {"jsonrpc": "2.0", "id": i, "method": "graph.snapshot_info", "params": {}}
+                    for i in range(MAX_BATCH_SIZE + 1)
+                ]
+                assert (await raw_send(socket_path, too_many))["error"]["code"] == INVALID_REQUEST
+
+                payload = [
+                    {"jsonrpc": "2.0", "id": 1, "method": "graph.get_dataset",
+                     "params": {"node_id": ACCOUNT, "detail": "essential"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "graph.get_entity_links",
+                     "params": {"identity_id": "account_identity", "target_identity_ids": ["region_identity"]}},
+                    {"jsonrpc": "2.0", "id": 3, "method": "graph.get_dataset",
+                     "params": {"node_id": "does_not_exist"}},
+                    {"jsonrpc": "2.0", "id": 4, "method": "graph.get_dataset_edges",
+                     "params": {"node_id": ACCOUNT, "detail": "essential"}},
+                ]
+                replies = await raw_send(socket_path, payload)
+                assert [r["id"] for r in replies] == [1, 2, 3, 4]
+                assert replies[0]["result"]["node_id"] == ACCOUNT
+                assert [item["identity_id"] for item in replies[1]["result"]["links"]] == ["region_identity"]
+                assert replies[2]["error"]["code"] == RESOURCE_NOT_FOUND
+                assert replies[3]["result"]["node_id"] == ACCOUNT
+            finally:
+                await server.close()
 
     asyncio.run(exercise())

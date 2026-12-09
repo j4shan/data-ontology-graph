@@ -87,10 +87,23 @@ def test_every_response_presents_a_dataset_as_one_record(lending_service) -> Non
     # Every response carries the snapshot tag that IDs are local to (3.6.2).
     assert service.get_dataset(account).snapshot == service.get_relationship(edge_id).snapshot
     assert service.get_dataset(account).snapshot.version == service.snapshot_info().version
-    full = service.get_dataset(account).model_dump(mode="json", exclude={"snapshot"})
+    full_response = service.get_dataset(account)
+    assert full_response.column_count == len(full_response.columns)
+    assert full_response.entity_definition_count == len(full_response.entity_definitions)
+    assert full_response.filtered is False
+    full = full_response.model_dump(
+        mode="json",
+        exclude={"snapshot", "column_count", "entity_definition_count", "filtered"},
+    )
     full_navigation = service.get_dataset_edges(account, response_format="records", detail="full").datasets[0]
     assert full == {key: value for key, value in full_navigation.items()
                     if key not in ("distance", "edge_count", "edge_groups")}
+    standard_dataset = service.get_dataset(account, detail="standard").model_dump(
+        mode="json",
+        exclude={"snapshot", "column_count", "entity_definition_count", "filtered"},
+    )
+    assert list(standard_dataset) == standard
+    assert standard_dataset == identity
     assert service.get_entity_definitions("region_identity").datasets.header == [
         "node_id", "qualified_name", "accessor.kind", "accessor.endpoint", "accessor.labels",
         "grain", "descriptor.description", "unknown_fields",

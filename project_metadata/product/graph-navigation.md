@@ -8,7 +8,7 @@ defined in product/graph-model.md.
 
 ### Capabilities
 
-- Look up a canonical relationship with its endpoint definitions and datasets, optionally
+- Look up a canonical relationship with its endpoint definitions and datasets (accepting either canonical `D<i>-D<j>` or reversed `D<j>-D<i>` IDs transparently while returning canonical evidence), optionally
   viewing it from one endpoint while preserving the canonical evidence. When both
   endpoints belong to the same dataset, the caller identifies the source definition
   by its columns.
@@ -68,9 +68,9 @@ defined in product/graph-model.md.
   entity, the multiplicity and match existence derived on its common datasets read from
   the requested logical entity, its common dataset count, and the stated cross-entity
   relationship's descriptions and claims when one exists. The caller can restrict the
-  list to stated entity links, filter by multiplicity and match existence, and avoid
-  logical entities. Include an entity link count and bounded continuation so an agent
-  can inspect the full list.
+  list to stated entity links, filter by multiplicity and match existence, restrict to
+  selected target logical entities, and avoid logical entities. Include an entity link
+  count and bounded continuation so an agent can inspect the full list.
 - Offer `essential`, `standard`, and `full` navigation detail levels, with named
   fields that callers may add. Detail selection does not change result bounds.
   Dataset records always identify their node ID and qualified name; directed

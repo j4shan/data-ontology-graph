@@ -9,7 +9,7 @@ An agent can discover graph objects, inspect their metadata, and find datasets w
 - Search logical entities, datasets, entity definitions, columns, and cross-entity relationships using deterministic lexical matching, optionally restricted by kind. Match cross-entity relationships by their descriptions. Support exact and prefix matching, plus phrase and all-words matching for multi-word dataset and logical-entity names.
 - Return matching field values unchanged, with their best match type. Order results by match type, normalized label, and object key. Apply limits per kind and report omitted results.
 - Exclude whole-value placeholders such as `N/A`, `unknown`, and `TBD` from description search while preserving published metadata. Names, synonyms, and tags remain searchable.
-- Look up a dataset with its complete published metadata using the shared dataset structure.
+- Look up a dataset using the shared dataset structure, returning complete published metadata by default or projecting and filtering by detail level, column names or substring query, and logical entities while reporting total column and entity-definition counts and whether filtering was applied.
 - Provide `get_entity_definitions`, replacing `get_identity`, to discover datasets realizing a required primary `identity_id`.
 - Support two optional filters:
   - `entity_universe`: restrict qualifying **primary entity definitions** to the selected coverage statuses.
