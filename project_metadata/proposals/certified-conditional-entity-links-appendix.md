@@ -150,6 +150,26 @@ sequence.
 The rule drops a path only when **every** realization restates (`graph-navigation.md`;
 `entity_paths.py:228` `realisable`).
 
+### A.6.1a Why the rule exists (reconstruction)
+
+The history records no rationale beyond the clause itself ("a path restates a shorter path on the
+same records", added with `find_paths` in commit `84e5611`). The likely reason follows from how
+entity links are inferred today.
+
+- Every pair of entities defined on one dataset is linked. A table with *k* entity definitions
+  makes its *k* entities a clique: every pair is directly linked.
+- In a clique, every direct path A → C also has *k* − 2 two-step variants A → X → C, one through
+  each other entity X on the table, and more variants at longer bounds. Each variant reads columns
+  of the same row, so none of them is a real route.
+- Without the rule, a wide fact table would fill the result page (default 50) and the enumeration
+  cap (20,000) with such variants and push real routes across tables out of view. The `HUB` test
+  topology (`hub~a`, `hub~b`, `hub~c` on one dataset) is this case: with the rule, `hub~a → hub~c`
+  returns only the direct path, and without it `hub~a → hub~b → hub~c` comes back too
+  (`tests/test_find_paths.py`, `test_a_path_that_meets_on_one_definition_restates_the_shorter_path`).
+
+So the rule removes duplicates that inference creates, on the assumption that the shorter path is
+always returned in their place. A.6.4 shows that assumption holds only for some requests.
+
 ### A.6.2 Self join through one table
 
 Catalog: one table `hr.employee(emp_id, manager_id, site_id)` with two `employee` definitions
@@ -207,3 +227,33 @@ employee's own site.
 So the rule never removes a self join itself. It can remove a self-join *path* when claim filters
 leave only the same-row reading, and then keeping the path would misrepresent the employee's site
 as the manager's.
+
+### A.6.4 Is a shorter alternative guaranteed? (deduction)
+
+**Setup.** A path A → B → C over three different entities restates when every realization that
+passes the filters meets on one definition `b` of B on some dataset D. Take one such realization:
+step 1 is `a → b` on D, step 2 is `b → c` on D.
+
+**What follows for any catalog.** `a` and `c` are both definitions on D, so today's inferred model
+always has an entity link A–C with the pivot `a → c` on D. The alternative A → C **exists**. Whether
+it is **returned** depends on whether each condition the path passed also holds for that one step:
+
+| Request condition | A → C guaranteed to be returned? | Deduction |
+| --- | --- | --- |
+| No claim filters | Yes | The `a → c` pivot exists, every pivot passes, A and C are source and target so they can't be avoided, and 1 link ≤ `max_links`. |
+| `avoid_identity_ids` | Yes | A → C only drops B, and avoiding fewer entities can't fail. |
+| `match_existence` filter | Yes | Match existence comes only from the definition reached (`step_match_existence(target)`). `a → c` and `b → c` both reach `c` on D, so they have the same value, and `b → c` already passed. |
+| `order: converging` | Yes | Multiplicity comes only from the two definitions' `unique` flags. If `a` is unique, `a → c` is `many:1` or `1:1`, which fits on its own. If not, step 1 must be `1:many`, so `b` is unique; step 2 must then be `1:1`, so `c` is unique, and `a → c` is `1:many`, which fits. An unknown flag on `a` or `c` already fails the path. |
+| `multiplicity` filter | No | `a → c` takes its value from `a` and `c`, not from the two steps. Counterexample: `a` unique, `b` not, `c` unique, filter `[many:1, 1:many]`. The steps are `many:1` and `1:many` and pass; `a → c` is `1:1` and fails. |
+| `link_kinds: "stated"` | No | A → C is returned only if A–C is stated, and sharing D doesn't imply that. |
+| Participants (legs) including B | No | A → C doesn't contain B, so it doesn't answer a request that requires B. |
+
+**Conclusion.** Today the drop is safe, with a shorter result guaranteed, only when none of the last
+three conditions applies. With a multiplicity filter, a stated-only request or B as a participant,
+the rule can return nothing although a path that passes the filters exists.
+
+**Under the new model there is no guarantee at all.** The guarantee rested on one step: "`a` and `c`
+share D, so the link A–C exists." With only stated links, A–C exists only if someone states it, so
+dropping a restating path can always leave the caller with no result. The cause of the rule, cliques
+created by inference (A.6.1a), also disappears, because stated links don't form cliques
+automatically.

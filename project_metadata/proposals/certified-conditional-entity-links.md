@@ -283,6 +283,13 @@ Each open question states a recommended answer and its reasoning.
    replacement.
 
    **Reasoning:**
+   - **Its cause goes away.** The rule removes duplicate routes that inference creates: every pair of
+     entities on one table is linked, so a wide table makes a clique whose two-step routes all read
+     one row (A.6.1a). Stated links don't form cliques automatically.
+   - **Its justification fails.** Dropping a restating path is safe only if the shorter path is
+     returned instead. Today that is guaranteed only when the request has no multiplicity filter, is
+     not stated-only and has no participant on the dropped entity. Under the new model it is never
+     guaranteed, because the shorter link exists only if it is stated (A.6.4).
    - The rule is about rows, so it needs dataset pivots. `dataset_ids` only says where a link can be
      found, so it can't support the rule.
    - In the logical layer, a two-step route has a shorter equivalent only when a direct link exists,
