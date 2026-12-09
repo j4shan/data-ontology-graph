@@ -127,8 +127,9 @@ source was used.
 
 The change is delivered in two phases. **Phase 1** changes the data model and data structures: the
 catalog YAML, its schema and validator models, the snapshot and its indexes, and build validation.
-**Phase 2** refactors the service endpoints and everything consumers see: request and response
-contracts, path search, the skill and the AKG schema.
+**Phase 2** refactors the service endpoints and the consumer contracts that describe them: request
+and response contracts, path search and the skill's API reference. **Phase 3** revises the AKG
+schema.
 
 ## 4. Phase 1: data model and data structures
 
@@ -279,8 +280,7 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 - Pivots, the `EntityLinks` structure that infers links from shared datasets, and the claim
   calculation for entity links (`step_multiplicity`, `step_match_existence`). The calculation for
   relationships between definitions of one entity (`graph-model.md` 3.2, 3.3) stays.
-- Restatement exclusion (`exclude_restatements`), which is defined on dataset pivots. Whether a
-  replacement is needed is open (6.2).
+- Restatement exclusion (`exclude_restatements`), pending the open question in 7.2.
 
 ### 5.3 Phase 2 artifacts
 
@@ -290,14 +290,32 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
   `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/rpc/`
-- `skills/query-graph-api/` (SKILL.md and `references/graph-api.md`)
-- `resources/schema/akg.schema.json` (AKG logical links cite `entity_link_id`) and its validator
-  model
+- `skills/query-graph-api/` (SKILL.md workflow steps that call these endpoints, and
+  `references/graph-api.md`)
 - Response fixtures (`tests/fixtures/*/responses.jsonl`) and the entity link and path tests
 
-## 6. Decisions and open questions
+## 6. Phase 3: AKG schema
 
-### 6.1 Decided
+The AKG's `logical` layer records entity links (`system_design/functional.md` 2.6.1). Phase 3
+revises it to match the new entity link:
+
+- Each logical link cites the `entity_link_id` it uses, so one statement (for example "placed on" or
+  "shipped on") is chosen when a pair has several.
+- The link's `condition` is carried into the AKG, so the agent's physical layer and SQL show how the
+  condition was applied to the chosen dataset.
+- Claims calculated from datasets are no longer recorded as logical link claims.
+
+Phase 3 artifacts:
+
+- `resources/schema/akg.schema.json` and its validator model, and the mirrored copy
+  `skills/query-graph-api/references/akg.schema.json`
+- `skills/query-graph-api/references/akg-format.md` and the AKG parts of `SKILL.md`
+- `project_metadata/system_design/functional.md` 2.6.x and `product/graph-api-skill.md`
+- AKG fixtures (`tests/fixtures/*/akg-*`) and the AKG contract tests
+
+## 7. Decisions and open questions
+
+### 7.1 Decided
 
 | Topic | Decision |
 | --- | --- |
@@ -310,12 +328,23 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 | Provenance | Not recorded in the current release. |
 | States and roles | A state such as "sold" is a condition on a link, not a separate logical entity. |
 | `find_paths` results | Identified and counted by their ordered entities; each step lists its passing links (5.1). |
-| Phasing | Phase 1: data model and data structures. Phase 2: service endpoints and consumer-facing contracts. |
+| Phasing | Phase 1: data model and data structures. Phase 2: service endpoints and their contracts. Phase 3: AKG schema. |
 
-### 6.2 Open
+### 7.2 Open
 
-1. **Restatement exclusion.** Today `find_paths` drops paths whose consecutive steps meet on the same
-   entity definition of one dataset. Without dataset pivots that rule has nothing to test. Is it
-   dropped, or replaced by a rule on links?
-2. **AKG schema placement.** This draft puts the AKG schema in phase 2 because it is consumer-facing.
-   Move it to phase 1 if it counts as part of the data model.
+Each open question states a recommended answer and its reasoning.
+
+1. **Restatement exclusion in `find_paths`.** Today `exclude_restatements` (default on) drops a path
+   whose consecutive steps meet on the same entity definition of one dataset, because that path
+   covers the same records as a shorter one.
+
+   **Recommendation:** remove it in phase 2, with its entry in `relaxations`, and add no
+   replacement.
+
+   **Reasoning:**
+   - The rule is about rows, so it needs dataset pivots. `dataset_ids` only says where a link can be
+     found, so it can't support the rule.
+   - In the logical layer, a two-step route has a shorter equivalent only when a direct link exists,
+     and that direct route already ranks first because fewer links rank first.
+   - Whether two joins collapse onto the same rows is decided when the agent chooses datasets and
+     writes SQL, which belongs to the physical layer.
