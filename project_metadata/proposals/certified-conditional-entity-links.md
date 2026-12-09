@@ -3,6 +3,9 @@
 **Status:** draft for review. This is a proposal, not a requirement. Requirements stay in
 `project_metadata/product/`, and nothing here takes effect until they are changed there.
 
+**Companion:** examples and supporting analysis are in the
+[appendix](certified-conditional-entity-links-appendix.md), referenced below by section (A.1–A.6).
+
 **Scope:** entity links between two logical entities (including a self pair) and their claims,
 multiplicity and match existence. Relationships between two definitions of the *same* logical
 entity (`product/graph-model.md` 3.1–3.5) and dataset-level discovery are out of scope.
@@ -26,14 +29,9 @@ independently of any table. Today they don't, for four reasons.
    only one multiplicity and one match existence cover all of them, so claims that differ by
    description are lost.
 
-Example. The logical rule is *an apple is contained in at most one basket once the basket is
-sold*. A warehouse table `apple_basket_hist` is an SCD Type 2 history: the same apple appears with
-two baskets at different times, each row valid over `[valid_from, valid_to)`, because it was moved
-between unsold baskets before one was sold. Taken as a whole, the table is `many:many`. It follows
-`many:1` at any one instant, and across history only for rows whose basket was sold. Today an agent is told the link is both
-`many:1` (stated) and `many:many` (table), passes a to-one filter through the stated value, is sent
-to `apple_basket_hist` as the realizing dataset, and joins on `apple_id` with no date or status
-filter. A join on the natural key alone returns every version of the row and over-counts.
+Example: an SCD Type 2 table of apples in baskets is `many:many` as a whole, while the logical rule
+is `many:1`; today an agent passes a to-one filter and joins the table on its natural key with no
+date or status filter, and over-counts (A.1).
 
 ## 2. Evidence
 
@@ -65,33 +63,11 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
 
 ### 2.3 Reproduction on a committed fixture
 
-Catalog: `tests/fixtures/stated_relationships/catalog.yaml`.
-
-- Stated: `[click_identity, hashed_id_identity]`, `many:1`, `match_existence: [always, optional]`
-  ("A click is identified by the hashed ID of the viewer who clicked.").
-- Dataset `stated:ads.fact_click`: `click_id` → click (`unique: true`, `total: true`,
-  `entity_universe: complete`); `hashed_id` → hashed_id (`unique: false`, `total: false`).
-
-`EntityLinks.options("click_identity", "hashed_id_identity")` returns:
-
-```
-Pivot(node_id='stated:ads.fact_click', source_columns=('click_id',), target_columns=('hashed_id',),
-      multiplicity=many:1, match_existence=optional)
-Pivot(node_id=None, source_columns=(), target_columns=(),
-      multiplicity=many:1, match_existence=always)
-```
-
-`get_entity_links(identity_id="click_identity", ...)` lists click → hashed_id in all four cases:
-
-| `link_kinds` | `match_existence` filter | Listed | Source that passed |
-| --- | --- | --- | --- |
-| all | `[always]` | yes | stated |
-| all | `[optional]` | yes | dataset |
-| stated | `[always]` | yes | stated |
-| stated | `[optional]` | yes | dataset, though the caller asked for stated links |
-
-Two filters that exclude each other both return the same link, and the caller can't tell which
-source was used.
+On the committed `stated_relationships` fixture, the link click → hashed_id is listed under
+`match_existence: [always]` and under `[optional]`, and under `[optional]` even with
+`link_kinds: "stated"`, passing on a dataset value that contradicts the stated claim. Two filters
+that exclude each other return the same link, and the caller can't tell which source was used
+(A.2).
 
 ### 2.4 External grounding
 
@@ -150,55 +126,20 @@ ID (`graph-model.md` 3.10), and claims are read from `endpoints[0]` to `endpoint
 always follow endpoint order. A self pair keeps 3.14's rule: `endpoints[0]` is the subject of the
 relation.
 
-Illustrative catalog shape:
-
-```yaml
-entity_relationships:
-- endpoints: [calendar_day, order]
-  links:
-  - entity_link_id: 1
-    relation: An order is placed on one calendar day.
-    multiplicity: 1:many               # calendar_day → order
-    match_existence: [optional, always] # calendar_day, order
-    dataset_ids: [sales.fact_order]
-  - entity_link_id: 2
-    relation: An order is shipped on one calendar day once it ships.
-    condition: Only orders that have shipped.
-    multiplicity: 1:many
-    match_existence: [optional, optional]
-    dataset_ids: [sales.fact_order, logistics.shipment]
-- endpoints: [apple, basket]
-  links:
-  - entity_link_id: 3
-    relation: An apple is sold in one basket.
-    condition: Only baskets that have been sold.
-    multiplicity: many:1               # apple → basket
-    match_existence: [optional, always]
-    dataset_ids: [wh.apple_basket_hist, sales.basket_sale_item]
-  - entity_link_id: 4
-    relation: An apple is held in one basket.
-    condition: At any one point in time.
-    multiplicity: many:1
-    match_existence: [optional, optional]
-    dataset_ids: [wh.apple_basket_hist]
-```
-
-The apple pair carries two links with different conditions. "Sold" is a condition on the `basket`
-entity, not a separate `sold_basket` entity.
+An illustrative catalog shape, with two pairs that each carry two links, is in A.3.
 
 ### 4.2 Writing a condition
 
 A condition is written in business terms, not as a predicate on one table's columns, because it
 belongs to the link and not to any dataset. The agent maps it onto the columns of whichever dataset
-it uses. For example, "at any one point in time" becomes `valid_from <= t AND t < valid_to` on an
-SCD Type 2 table, or nothing at all on a current-state table.
+it uses (A.4).
 
-| Kind | Meaning | Example |
-| --- | --- | --- |
-| None | The claims always hold | (omit `condition`) |
-| Point in time | The claims hold at any one instant, not across history | "At any one point in time." |
-| Subset or state | The claims hold for instances in a given state, or another subset | "Only baskets that have been sold." |
-| Population | Match existence holds for a subset of one entity | "Only orders that have shipped." |
+| Kind | Meaning |
+| --- | --- |
+| None | The claims always hold (`condition` omitted) |
+| Point in time | The claims hold at any one instant, not across history |
+| Subset or state | The claims hold for instances in a given state, or another subset |
+| Population | Match existence holds for a subset of one entity |
 
 "Point in time" is separate from "subset or state" because it takes a parameter: a current-version
 filter gives one instant, while the condition says the claims hold at every instant, which a
@@ -271,7 +212,7 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
   route through logical entities. Each step lists every link between those two entities that passes
   the filters, and the agent chooses among them from their relation and condition. Several links at
   a step don't create extra results, so `total`, `limit`, ranking, tie groups and cursors count
-  routes, as today (`system_design/functional.md` 2.3.6). A route is kept when every step has at
+  routes, as today (`system_design/functional.md` 2.3.6; example in A.5). A route is kept when every step has at
   least one passing link. With the `converging` order, which spans steps, a step lists only links
   that fit some converging ordering of the whole route.
 
@@ -348,3 +289,10 @@ Each open question states a recommended answer and its reasoning.
      and that direct route already ranks first because fewer links rank first.
    - Whether two joins collapse onto the same rows is decided when the agent chooses datasets and
      writes SQL, which belongs to the physical layer.
+   - Today the rule also gives self joins their meaning. In `employee → employee → site` it discards
+     the reading that stays on the employee's own row, so the path means the manager's site. It never
+     discards a self join itself, and without claim filters it never drops a self-join path (proven
+     from the code, A.6.3). With claim filters it can drop one, when the filters leave only the
+     same-row reading (counterexample in A.6.3). Under the new model the stated links ("An employee
+     reports to one manager.") carry that meaning, and the agent writes the self join, so the graph
+     no longer needs a rule about rows for it.
