@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import stat
 import subprocess
@@ -11,9 +13,11 @@ from pathlib import Path
 import pytest
 
 from data_ontology_graph.rpc import client
-from data_ontology_graph.rpc.protocol import JsonRpcDispatcher
+from data_ontology_graph.rpc.protocol import MAX_BATCH_SIZE, JsonRpcDispatcher
+from data_ontology_graph.rpc.server import GraphUnixServer
 from data_ontology_graph.service.read import GraphReadService
 from testkit import snapshot_of
+from testkit.rpc import temporary_socket_path
 
 LOAN = "sqlite:lending.loan"
 
@@ -27,7 +31,16 @@ def graph_transport(monkeypatch):
         calls.append((socket_path, method, params))
         return dispatcher.dispatch({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
 
+    def fake_call_batch(socket_path: Path, requests):
+        calls.append((socket_path, "batch", list(requests)))
+        batch = [
+            {"jsonrpc": "2.0", "id": idx, "method": method, "params": params}
+            for idx, (method, params) in enumerate(requests, start=1)
+        ]
+        return dispatcher.dispatch(batch)
+
     monkeypatch.setattr(client, "call", fake_call)
+    monkeypatch.setattr(client, "call_batch", fake_call_batch)
     return calls
 
 
@@ -180,3 +193,118 @@ def test_explicit_socket_disables_default_auto_start(monkeypatch, capsys, tmp_pa
     monkeypatch.setattr(client, "_try_auto_start", unexpected_start)
     assert client.main(["snapshot_info", "--socket", str(tmp_path / "other.sock")]) == 1
     assert "refused" in json.loads(capsys.readouterr().out)["error"]["message"]
+
+
+def test_client_max_batch_size_matches_protocol() -> None:
+    assert client.MAX_BATCH_SIZE == MAX_BATCH_SIZE
+
+
+def test_batch_cli_preserves_order_and_isolates_item_errors(graph_transport, capsys) -> None:
+    payload = json.dumps([
+        {"method": "snapshot_info"},
+        {"method": "get_dataset", "params": {"node_id": "missing"}},
+        {"method": "graph.get_dataset", "params": {"node_id": LOAN, "detail": "standard"}},
+    ])
+    assert client.main(["batch", payload, "--inline"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    items = out["items"]
+    assert [item["index"] for item in items] == [0, 1, 2]
+    assert [item["method"] for item in items] == [
+        "graph.snapshot_info", "graph.get_dataset", "graph.get_dataset",
+    ]
+    assert items[0]["result"]["api_version"] == "1"
+    assert items[1]["error"]["code"] == -32004
+    assert items[2]["result"]["node_id"] == LOAN
+    assert items[2]["result"]["filtered"] is True
+    assert "columns" not in items[2]["result"]
+
+
+def test_batch_cli_reads_stdin_when_dash_supplied(graph_transport, monkeypatch, capsys) -> None:
+    batch_json = json.dumps([
+        {"method": "snapshot_info"},
+        {"method": "get_dataset", "params": {"node_id": LOAN, "detail": "essential"}},
+    ])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(batch_json))
+    assert client.main(["batch", "-", "--inline"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["items"]) == 2
+    assert out["items"][1]["result"]["node_id"] == LOAN
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["batch"],
+        ["batch", "{}"],
+        ["batch", "[]"],
+        ["batch", json.dumps([{"method": "snapshot_info"}] * (MAX_BATCH_SIZE + 1))],
+        ["batch", json.dumps(["not-an-object"])],
+        ["batch", json.dumps([{"params": {}}])],
+        ["batch", json.dumps([{"method": "snapshot_info", "extra": 1}])],
+        ["batch", json.dumps([{"method": "snapshot_info", "params": []}])],
+        ["batch", "[]", "--params", "[]"],
+    ],
+)
+def test_invalid_batch_cli_input_exits_2_without_calling_service(monkeypatch, capsys, argv: list[str]) -> None:
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid local batch input reached the service")
+
+    monkeypatch.setattr(client, "call_batch", unexpected)
+    assert client.main(argv) == 2
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
+def test_oversized_batch_stashes_with_per_item_summaries(graph_transport, capsys, tmp_path: Path) -> None:
+    stash_dir = tmp_path / "stash"
+    payload = json.dumps([
+        {"method": "get_dataset", "params": {"node_id": LOAN}},
+        {"method": "get_dataset", "params": {"node_id": "missing"}},
+    ])
+    assert (
+        client.main(
+            ["batch", payload, "--stash-threshold", "100", "--stash-dir", str(stash_dir)]
+        )
+        == 0
+    )
+    pointer = json.loads(capsys.readouterr().out)
+    assert pointer["stashed"] is True
+    assert pointer["method"] == "batch"
+    assert pointer["item_count"] == 2
+    assert pointer["error_count"] == 1
+    assert pointer["items"][0]["index"] == 0
+    assert pointer["items"][0]["summary"]["node_id"] == LOAN
+    assert pointer["items"][0]["summary"]["column_count"] > 0
+    assert pointer["items"][1]["index"] == 1
+    assert pointer["items"][1]["error"]["code"] == -32004
+    stashed = Path(pointer["path"])
+    assert stashed.exists()
+    assert stat.S_IMODE(stashed.stat().st_mode) == 0o600
+    full = json.loads(stashed.read_text(encoding="utf-8"))
+    assert len(full["items"]) == 2
+    assert full["items"][0]["result"]["node_id"] == LOAN
+
+
+def test_call_batch_live_unix_socket_round_trip(lending_service) -> None:
+    async def exercise() -> None:
+        with temporary_socket_path() as socket_path:
+            server = GraphUnixServer(lending_service, socket_path)
+            await server.start()
+            try:
+                envelopes = await asyncio.to_thread(
+                    client.call_batch,
+                    socket_path,
+                    [
+                        ("snapshot_info", {}),
+                        ("get_dataset", {"node_id": LOAN, "detail": "standard", "column_query": "amount"}),
+                    ],
+                )
+                assert len(envelopes) == 2
+                assert envelopes[0]["result"]["api_version"] == "1"
+                ds = envelopes[1]["result"]
+                assert ds["node_id"] == LOAN
+                assert ds["filtered"] is True
+                assert [c["name"] for c in ds["columns"]] == ["amount"]
+            finally:
+                await server.close()
+
+    asyncio.run(exercise())

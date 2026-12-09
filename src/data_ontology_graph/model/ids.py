@@ -47,6 +47,17 @@ def edge_ordinals(text: str) -> tuple[int, int] | None:
     return (left, right) if left < right else None
 
 
+def canonical_edge_id(text: str) -> str | None:
+    """Canonical ``D<i>-D<j>`` (``i < j``) from ``D<a>-D<b>`` with ``a != b``, else None."""
+    match = _EDGE.fullmatch(text)
+    if not match:
+        return None
+    left, right = int(match.group(1)), int(match.group(2))
+    if left == right:
+        return None
+    return edge_id(left, right)
+
+
 def order(text: str) -> tuple[int, int]:
     """Sort key of a relationship ID: its definition ordinals, compared numerically."""
     ordinals = edge_ordinals(text)

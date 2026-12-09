@@ -13,6 +13,7 @@ from threading import Event
 from data_ontology_graph.home import default_artifact, default_socket
 from data_ontology_graph.rpc.protocol import (
     INVALID_REQUEST,
+    MAX_BATCH_SIZE,
     PARSE_ERROR,
     JsonRpcDispatcher,
     error_response,
@@ -132,8 +133,14 @@ class GraphUnixServer:
         if not isinstance(payload, list):
             return await self._dispatch_one(payload)
         if not payload:
-            return error_response(None, INVALID_REQUEST, "Invalid Request")
-        # Process batch elements sequentially to avoid an unbounded task fan-out.
+            return error_response(None, INVALID_REQUEST, "Batch request must not be empty")
+        if len(payload) > MAX_BATCH_SIZE:
+            return error_response(
+                None,
+                INVALID_REQUEST,
+                f"Batch size exceeds maximum of {MAX_BATCH_SIZE}",
+            )
+        # Process batch elements sequentially to preserve order and avoid unbounded task fan-out.
         return [await self._dispatch_one(item) for item in payload]
 
     async def _dispatch_one(self, payload: object) -> object:
@@ -149,7 +156,7 @@ class GraphUnixServer:
     async def _dispatch_worker(self, payload: object) -> object:
         cancel_event = Event()
         worker = asyncio.create_task(
-            asyncio.to_thread(self.dispatcher.dispatch, payload, cancel_event)
+            asyncio.to_thread(self.dispatcher.dispatch_one, payload, cancel_event)
         )
         try:
             return await asyncio.shield(worker)

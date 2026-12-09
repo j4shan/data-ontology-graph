@@ -14,9 +14,12 @@ Each request sends one newline-terminated JSON-RPC 2.0 object over the Unix-doma
 {"jsonrpc":"2.0","id":1,"method":"graph.get_dataset","params":{"node_id":"DATASET_ID"}}
 ```
 
-The service returns `{"jsonrpc":"2.0","id":1,"result":...}` or `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":...}}`. `data` is optional. Nonempty JSON-RPC batch arrays are also accepted and processed sequentially. Every request requires an `id`; notifications are rejected.
+The service returns `{"jsonrpc":"2.0","id":1,"result":...}` or `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":...}}`. `data` is optional. Nonempty ordered JSON-RPC 2.0 batch arrays of up to **50** requests are also accepted across all methods: items execute sequentially in exact request order, returning an ordered response array where per-item errors do not abort sibling items. Empty batch arrays and batches exceeding 50 requests fail with `-32600` (`Invalid Request`). Every request requires an `id`; notifications are rejected.
 
-When invoked via `data-ontology-graph-client`, the CLI unwraps the envelope and prints `{"result": ...}` (or a stashed pointer if above the size threshold) on exit `0`, or `{"error": ...}` on exit `1`. Local argument errors exit `2` without calling the service.
+When invoked via `data-ontology-graph-client`:
+- **Single call:** unwraps the envelope and prints `{"result": ...}` (or a stashed pointer `{"stashed": true, "path": "...", "bytes": N, "method": "graph.<m>", "summary": {...}}` whose stashed file holds `{"result": ...}`) on exit `0`, or `{"error": ...}` on exit `1`.
+- **Ordered batch call (`data-ontology-graph-client batch '<JSON array>'` or `batch -` for stdin):** accepts 1–50 items of `{"method": "<name>", "params": {...}}` (`graph.` prefix and `params` optional) and prints `{"items": [{"index": 0, "method": "graph.<m>", "result": ... | "error": ...}, ...]}` in exact input order on exit `0` (even when individual items contain RPC errors; transport or batch-level errors exit `1`). When the rendered batch exceeds `--stash-threshold`, the stashed file holds `{"items": [...]}` and stdout prints `{"stashed": true, "path": "...", "bytes": N, "method": "batch", "item_count": K, "error_count": E, "items": [{"index": i, "method": "graph.<m>", "bytes": B, "summary" | "error": ...}]}`.
+- Local argument errors exit `2` without calling the service.
 
 | Code | Meaning |
 | --- | --- |
@@ -210,7 +213,8 @@ List the entity links leaving one logical entity, ordered by the other logical e
 | `link_kinds` | `"all"` or `"stated"` | `"all"`. `"stated"` keeps only links with a stated cross-entity relationship. |
 | `multiplicity` | Array of `"1:1"`, `"1:many"`, `"many:1"`, `"many:many"`, `"unknown"` | Omitted or null: unfiltered. Otherwise at least one pivot (common dataset or stated) must match, read from `identity_id`. |
 | `match_existence` | Array of `"always"`, `"optional"`, `"unknown"` | Omitted or null: unfiltered. |
-| `avoid_identity_ids` | string array | `[]`; max 50 IDs; must not include `identity_id`. |
+| `avoid_identity_ids` | string array | `[]`; max 50 nonempty IDs; must not include `identity_id` or overlap `target_identity_ids`. |
+| `target_identity_ids` | string array | `[]`; max 50 nonempty registered logical entity IDs (deduplicated and sorted; `-32004` if unknown; must be disjoint from `avoid_identity_ids`; may include `identity_id` to inspect a self-link). When non-empty, restricts returned links to those targets and is bound into `cursor`. |
 | `limit` | integer | 200; range 1–1000 per page. |
 | `cursor` | string or null | Stateless continuation bound to snapshot and request scope. |
 
@@ -360,7 +364,27 @@ Match header: `key`, `match_type`, `match_field`, `matched_term`, `matched_value
 
 ### `graph.get_dataset`
 
-Parameters: `{node_id: string}` (required). Returns one full `Dataset` record with top-level `snapshot` (omitting navigation-only `distance`, `edge_count`, `edge_groups`).
+Look up one dataset record with optional detail projection and server-side column/entity-definition filtering.
+
+| Parameter | Type | Default and constraints |
+| --- | --- | --- |
+| `node_id` | string, required | Registered dataset ID (`-32004` if unknown). |
+| `detail` | `"essential"`, `"standard"`, or `"full"` | `"full"`. Uses the same dataset field sets as navigation (`essential`: `node_id`, `qualified_name`, `accessor.kind`; `standard`: adds `accessor.endpoint`, `accessor.labels`, `grain`, `descriptor.description`, `unknown_fields`; `full`: adds `descriptor.display_name`, `descriptor.synonyms`, `descriptor.tags`, `accessor.properties`, `columns`, `entity_definitions`), omitting navigation-only `distance`, `edge_count`, `edge_groups`. |
+| `column_names` | nonempty string array or null | Omitted or null: unfiltered. Returns full catalog fields for matching column names (unknown names are silently omitted). Supplying `column_names` includes filtered `columns` even when `detail` is `"essential"` or `"standard"`. |
+| `column_query` | nonempty non-blank string or null | Omitted or null: unfiltered. Case-insensitive substring match against column `name`, `description`, `value_description`, and `synonyms`. Supplying `column_query` includes filtered `columns` even at `"essential"`/`"standard"` detail. When both `column_names` and `column_query` are supplied, columns matching either are returned (union). |
+| `identity_ids` | nonempty string array or null | Omitted or null: unfiltered. Registered logical entity IDs (`-32004` if unknown). Returns full catalog fields for matching `entity_definitions`, including `entity_definitions` even at `"essential"`/`"standard"` detail. |
+
+Returns a `Dataset` record (with only the fields selected by `detail` and any active column/identity filters) plus:
+
+```text
+{
+  snapshot: Snapshot,
+  ...Dataset fields selected by detail/filters...,
+  column_count: integer,              // total columns on the dataset before filtering
+  entity_definition_count: integer,   // total entity definitions on the dataset before filtering
+  filtered: boolean                   // true if detail != "full" or any filter is applied
+}
+```
 
 ### `graph.get_entity_definitions`
 
@@ -399,7 +423,7 @@ Look up a canonical relationship by `edge_id`, optionally oriented from one endp
 
 | Parameter | Type | Default and constraints |
 | --- | --- | --- |
-| `edge_id` | string, required | Canonical `D<i>-D<j>`. |
+| `edge_id` | string, required | Canonical `D<i>-D<j>` (`i < j`) or reversed `D<j>-D<i>` (`j > i`); reversed ordinals are canonicalized server-side and the response always returns canonical `edge_id`. |
 | `from_node_id` | string or null | Omitted or null returns canonical view only (`edge` and `edge_fields` are null). |
 | `from_dataset_columns` | Nonempty string array or null | Requires `from_node_id`; required to disambiguate same-dataset self-relationships. |
 | `response_format` | `"table"` or `"records"` | `"table"`. |
@@ -473,6 +497,16 @@ Resolve a logical link `(account_identity, region_identity)` to realizing datase
 
 ```bash
 data-ontology-graph-client get_entity_definitions '{"identity_id":"account_identity","target_identity_ids":["region_identity"],"view":"detailed","response_format":"records"}'
+```
+
+Batch multiple filtered lookups in one round-trip:
+
+```bash
+data-ontology-graph-client batch '[
+  {"method":"get_dataset","params":{"node_id":"sqlite:lending.loan","detail":"standard","column_query":"amount"}},
+  {"method":"get_entity_links","params":{"identity_id":"account_identity","target_identity_ids":["loan_identity","region_identity"]}},
+  {"method":"get_relationship","params":{"edge_id":"D8-D1","from_node_id":"sqlite:lending.loan"}}
+]'
 ```
 
 Inspect concrete dataset joins with `records` format and added columns:
