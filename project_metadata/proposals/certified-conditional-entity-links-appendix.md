@@ -65,8 +65,8 @@ source was used.
 
 ## A.3 Catalog shape
 
-Supports: problem 4; design doc 4.1. Field meanings are in 4.1. `entity_link_id` is not authored; the
-build assigns 1–4 to these links in document order (4.3).
+Supports: problem 4; design doc 4.1. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
+here). `entity_link_id` is not authored; the build assigns 1–5 to these links in document order (4.3).
 
 ```yaml
 entity_relationships:
@@ -75,24 +75,45 @@ entity_relationships:
   - relation: An order is placed on one calendar day.
     multiplicity: 1:many               # calendar_day → order
     match_existence: [optional, always] # calendar_day, order
-    dataset_ids: [sales.fact_order]
+    pivots:
+    - node_id: sales.fact_order
+      definitions: [[order_date], [order_id]]
   - relation: An order is shipped on one calendar day once it ships.
     condition: Only orders that have shipped.
     multiplicity: 1:many
     match_existence: [optional, optional]
-    dataset_ids: [sales.fact_order, logistics.shipment]
+    pivots:
+    - node_id: sales.fact_order
+      definitions: [[ship_date], [order_id]]
+    - node_id: logistics.shipment
+      definitions: [[ship_date], [order_id]]
 - endpoints: [apple, basket]
   links:
   - relation: An apple is sold in one basket.
     condition: Only baskets that have been sold.
     multiplicity: many:1               # apple → basket
     match_existence: [optional, always]
-    dataset_ids: [wh.apple_basket_hist, sales.basket_sale_item]
+    pivots:
+    - node_id: wh.apple_basket_hist
+      definitions: [[apple_id], [basket_id]]
+    - node_id: sales.basket_sale_item
+      definitions: [[apple_id], [basket_id]]
   - relation: An apple is held in one basket.
     condition: At any one point in time.
     multiplicity: many:1
     match_existence: [optional, optional]
-    dataset_ids: [wh.apple_basket_hist]
+    pivots:
+    - node_id: wh.apple_basket_hist
+      definitions: [[apple_id], [basket_id]]
+- endpoints: [employee, employee]
+  links:
+  - relation: An employee reports to one manager, who is also an employee.
+    labels: [reporting employee, manager]
+    multiplicity: many:1               # reporting employee → manager
+    match_existence: [optional, optional]
+    pivots:
+    - node_id: hr.employee
+      definitions: [[emp_id], [manager_id]]
 ```
 
 - The `calendar_day`–`order` pair is the example in `graph-model.md` 3.11. "Placed on" holds for
@@ -100,8 +121,13 @@ entity_relationships:
   say `optional` or `unknown` for both, so the "placed on" claim is lost; two links state each.
 - The apple pair carries two links with different conditions. "Sold" is a condition on the
   `basket` entity, not a separate entity.
-- The second link lists two datasets: `dataset_ids` says where the link can be found and doesn't scope the
-  condition.
+- The two `calendar_day`–`order` links share `sales.fact_order`, which holds two `calendar_day`
+  definitions. Their pivots say which column realizes which link: `order_date` for "placed on",
+  `ship_date` for "shipped on".
+- The second link has two pivots; the condition belongs to the link, not to either pivot.
+- The self pair needs labels: forward reads reporting employee → manager (`many:1`), reverse reads
+  manager → reporting employees (`1:many`). Its pivot fixes `emp_id` as the reporting employee and
+  `manager_id` as the manager.
 
 ## A.4 Applying a condition to a dataset
 
@@ -136,6 +162,8 @@ Identifying results by ordered entities keeps `total`, `limit`, ranking and pagi
 Supports: design doc 5.2.
 
 ### A.6.1 What a restatement is
+
+In this section, "pivot" means today's inferred pivot (design doc 2.2), not a stated pivot (4.1.2).
 
 A path is drawn over logical entities, and today each step is realized on a dataset that holds a
 definition of both entities. A path *restates* a shorter one when two consecutive steps meet on the

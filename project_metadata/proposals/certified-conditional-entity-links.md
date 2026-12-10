@@ -102,23 +102,56 @@ The change is delivered in three phases:
 
 ### 4.1 The entity link
 
+A cross-entity relationship names its pair once, by the two `identity_id`s in `endpoints` (ascending,
+`graph-model.md` 3.10), and lists its links:
+
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `entity_link_id` | — | Snapshot-local ID assigned at build, not authored (4.3). |
 | `relation` | yes | One statement of how the entities relate, in active voice with an action verb. |
 | `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
-| `dataset_ids` | no | Datasets where this link can be found. A pointer to help discovery: the claims and condition don't depend on which dataset is used. Absent means none are named. |
+| `labels` | for a self pair | Two short free-text labels, one per endpoint in endpoint order, naming what each endpoint is in this link, such as `[reporting employee, manager]`. Optional when the endpoints differ. |
 | `multiplicity` | yes | Read from `endpoints[0]` to `endpoints[1]`; `unknown` allowed. |
 | `match_existence` | yes | Two values, one per endpoint in endpoint order; `unknown` allowed. |
+| `pivots` | no | Stated datasets that realize the link (4.1.2). Absent means none are named. |
 
-A link records no provenance (who wrote or reviewed it) in this release.
+A link records no provenance (who wrote or reviewed it) in this release. The catalog shape is shown
+in A.3.
 
-**Direction comes from endpoint order.** Endpoints are written in ascending order of logical entity
-ID (`graph-model.md` 3.10), and claims are read from `endpoints[0]` to `endpoints[1]`. The relation
-text may name either endpoint as its grammatical subject; the claims always follow endpoint order. In
-a self pair, `endpoints[0]` is the subject of the relation.
+#### 4.1.1 Readings
 
-The catalog shape is shown in A.3.
+Every link has two readings: **forward**, from `endpoints[0]` to `endpoints[1]`, with the claims as
+written, and **reverse**, with the claims mirrored. The relation text may name either endpoint as its
+grammatical subject; the claims always follow endpoint order.
+
+- When the endpoints differ, the entity a traversal starts from selects the reading.
+- In a self pair both readings start from the same entity, so the entity can't select one. The
+  labels name the readings instead: forward goes from `labels[0]` to `labels[1]` ("reporting
+  employee" to "manager"), and reverse goes back. This makes the endpoints positions that work
+  like role names in an ER model.
+
+A link with its labels is complete in the logical layer. It can be read, filtered and traversed
+without any dataset; pivots add where it is realized, but nothing in the logical layer depends on
+them.
+
+#### 4.1.2 Pivots
+
+A pivot is a stated, reviewed realization of the link on one dataset. It names the dataset and, for
+each endpoint in endpoint order, the entity definition that plays it, by that definition's
+`dataset_columns`:
+
+```yaml
+pivots:
+- node_id: hr.employee
+  definitions: [[emp_id], [manager_id]]   # endpoints[0] is emp_id, endpoints[1] is manager_id
+```
+
+A definition is named by its natural key, `(node_id, identity_id, dataset_columns)`, with the
+`identity_id` taken from the endpoint, because a definition's snapshot-local ID doesn't exist until
+the build assigns it (`system_design/functional.md` 3.6.1) and no build depends on an earlier one
+(1.16). A pivot fixes which column plays which endpoint. That matters for a self pair and for a
+dataset with several definitions of one entity, such as an order date and a ship date (A.3). The
+claims and condition belong to the link and don't depend on which pivot is used.
 
 ### 4.2 Conditions
 
@@ -137,26 +170,48 @@ it uses (A.4).
 filter gives one instant, while the condition says the claims hold at every instant, which a
 historical query needs.
 
-### 4.3 Link identity
+### 4.3 Snapshot-local IDs
 
-`entity_link_id` is a snapshot-local ID, unique within the snapshot, assigned at build as increasing
-ordinals 1…n in YAML document order. It is not authored. It is valid only in the snapshot that
-assigned it (`system_design/functional.md` 3.6.2), and, like every snapshot, it depends on no prior
-snapshot (`system_design/functional.md` 1.16): a rebuild may renumber links. Citations such as AKG
-logical links are read against the snapshot version recorded with them.
+The build assigns integer IDs to logical entities and entity links. Both are unique within the
+snapshot, valid only in it (`system_design/functional.md` 3.6.2), and depend on no prior snapshot
+(1.16): a rebuild may renumber them.
 
-### 4.4 Snapshot and indexes
+| ID | Assigned | Exposed |
+| --- | --- | --- |
+| `entity_id` | Ordinals 1…n in ascending `identity_id` order, so integer order matches `identity_id` order (3.6.2) | No. Requests, responses and AKGs use the authored `identity_id`, which is the same in every build. |
+| `entity_link_id` | Ordinals 1…n in YAML document order | Yes, as `L<n>`, in the form of the other snapshot-local IDs (3.6.1). Citations such as AKG logical links are read against the snapshot version recorded with them. |
 
-- The cross-entity relationship index maps each unordered pair to its list of links, and each
-  `entity_link_id` to its link.
-- The index exposes the number of entity links as well as the number of pairs.
+Entity definitions keep their existing snapshot-local ordinals (`D<n>`, 3.6.1).
+
+### 4.4 In-memory model and snapshot files
+
+The model is normalized: objects refer to each other by integer ID, and response formats are
+built from it by lookup.
+
+- **Entities:** one row per `entity_id`, holding `identity_id`, name and the other registry fields.
+  The snapshot persists the `identity_id` → `entity_id` map. The service resolves each request's
+  `identity_id` through it once, and works on integers from then on.
+- **Links:** one row per `entity_link_id`, holding the two endpoint `entity_id`s, claim values as
+  enum codes, and `relation`, `condition` and `labels` as references into a shared string table.
+- **Pivots:** a pair of definition ordinals per pivot, endpoints in order. The `node_id` is not
+  stored, because both definitions belong to one dataset.
+- **Indexes:** each unordered pair of `entity_id`s to its links; each `entity_id` to its links, for
+  traversal; each `entity_link_id` to its link. The index exposes the number of links and of pairs.
+- **Storage:** references are packed integer columns, not one object per value.
+- **Snapshot files:** the persisted cross-entity relationship file (`system_design/functional.md`
+  3.4.3) holds the entity rows with their IDs and the links in this normalized form.
+- **Responses:** hydrated by lookup, turning `entity_id` into `identity_id` and name, and definition
+  ordinals into `D<n>`, `node_id` and columns.
 
 ### 4.5 Build validation
 
 - Every link has `relation`, `multiplicity` and `match_existence`.
 - Relations are distinct within a pair, and a pair appears once.
-- Each `dataset_ids` entry names an existing dataset that holds entity definitions of both
-  endpoints.
+- A self-pair link has two labels, both non-blank and different from each other. Labels on any
+  link, when given, are two non-blank values.
+- Each pivot names an existing dataset, and for each endpoint an existing definition of that
+  endpoint's entity on it with exactly those `dataset_columns`. In a self pair the two definitions
+  differ. Pivots are distinct within a link.
 
 ### 4.6 Pre-processing implied knowledge
 
@@ -169,7 +224,8 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 
 - `project_metadata/product/graph-model.md` 3.10–3.17
 - `resources/schema/intermediary.schema.json` and its validator models
-- `src/data_ontology_graph/model/entity_relationship.py` and the snapshot that builds its index
+- `src/data_ontology_graph/model/entity_relationship.py`, the snapshot that builds its index, and the
+  persisted snapshot files (`system_design/functional.md` 3.4.3)
 - Build validation
 - `tests/fixtures/*`: stated links for every pair that is linked today only by inference
   (`lending` and `open_accessor` have none stated), and the model and validation tests
@@ -183,13 +239,16 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
   `get_dataset_edges` and `get_entity_definitions`, which are unchanged.
 - **Responses list links, not merged claims.** `get_entity_links` returns, for each related
   entity, the links that pass the filters, each with its `entity_link_id`, `relation`, `condition`,
-  claims and `dataset_ids`.
-- **Filters test each link's own claims**, read in the direction of travel (mirrored when travelling
-  from `endpoints[1]`). A link passes when its claims pass, and only passing links are listed, so
-  the caller sees exactly which statement matched.
+  `labels`, claims and pivots (hydrated to `node_id`, definition IDs and columns).
+- **Filters test each link's own claims, per reading** (4.1.1). When the endpoints differ, the
+  start entity selects the reading. A self-pair link passes when either reading passes. Each listed
+  link states the reading that passed, `forward` or `reverse`, with its labels, and a self-pair link
+  whose readings both pass lists both. Only passing links are listed, so the caller sees exactly
+  which statement and which reading matched.
 - **`find_paths` results are identified and counted by their ordered entities.** A result is one
   route through logical entities. Each step lists every link between those two entities that passes
-  the filters, and the agent chooses among them from their relation and condition. Several links at
+  the filters, with the reading that passed, and the agent chooses among them from their relation,
+  labels and condition. Several links at
   a step don't create extra results, so `total`, `limit`, ranking, tie groups and cursors count
   routes (A.5). A route is kept when every step has at least one passing link. With the `converging`
   order, which spans steps, a step lists only links that fit some converging ordering of the whole
@@ -198,7 +257,8 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 
 ### 5.2 Removed
 
-- **Inferred links:** pivots, the `EntityLinks` structure that infers links from shared datasets,
+- **Inferred links:** inferred pivots (built from any two definitions on a shared dataset, as
+  opposed to the stated pivots of 4.1.2), the `EntityLinks` structure that infers links from shared datasets,
   the claim calculation for entity links (`step_multiplicity`, `step_match_existence`), and
   `link_kinds`. The calculation for relationships between definitions of one entity
   (`graph-model.md` 3.2, 3.3) stays.
@@ -209,9 +269,10 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
     Stated links don't form cliques automatically.
   - Dropping a restating path is safe only if the shorter path is returned instead. Under stated
     links that is never guaranteed, because the shorter link exists only if it is stated (A.6.3).
-  - The rule is about rows and needs dataset pivots. `dataset_ids` only says where a link can be
-    found, so it can't support the rule. Whether two joins collapse onto the same rows is decided
-    when the agent chooses datasets and writes SQL, in the physical layer.
+  - The rule is about rows. Path search works in the logical layer, which needs no dataset (4.1.1),
+    and pivots are optional, so a rule that needs them can't be part of it. Whether two joins
+    collapse onto the same rows is decided when the agent chooses pivots or datasets and writes SQL,
+    in the physical layer.
   - The meaning the rule gives self joins today (the manager's site rather than the employee's own)
     is carried by stated links and applied by the agent when it writes the self join (A.6.4).
 
@@ -232,8 +293,10 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 The AKG's `logical` layer records entity links (`system_design/functional.md` 2.6.1). Phase 3
 revises it to match the new entity link:
 
-- Each logical link cites the `entity_link_id` it uses, so one statement is chosen when a pair has
-  several.
+- Each logical link cites the `entity_link_id` it uses and its reading, so one statement and one
+  direction are chosen when a pair has several links or is a self pair.
+- When the agent joins through a stated pivot, the physical layer cites that pivot's definitions
+  (`D<n>`).
 - The link's `condition` is carried into the AKG, so the physical layer and SQL show how the
   condition was applied to the chosen dataset.
 - Claims calculated from datasets are not recorded as logical link claims.
