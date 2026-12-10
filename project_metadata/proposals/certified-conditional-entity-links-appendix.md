@@ -65,7 +65,7 @@ source was used.
 
 ## A.3 Catalog shape
 
-Supports: problem 4; design doc 4.1 and 4.5. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
+Supports: problem 4; design doc 4.1 and 4.6. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
 here). `entity_link_id` is not authored; the build assigns 1–5 to these links in document order (4.3).
 
 ```yaml
@@ -297,3 +297,111 @@ Supports: design doc 4.1–4.4.
   `calendar_day` definitions; the pivots say that L1 uses `order_date` (D5) and L2 uses `ship_date`
   (D6).
 - **IDs:** `entity_id`, `L<n>` and `D<n>` are assigned at build and valid only in their snapshot.
+
+## A.8 A dataset node before and after
+
+Supports: problem 5; design doc 4.3–4.5.
+
+**Before.** The SCD Type 2 table of A.1, with every current field set. The comments mark the fields
+4.5.1 removes.
+
+```yaml
+- node_id: wh.apple_basket_hist
+  descriptor:                                       # removed: wrapper
+    qualified_name: warehouse.inventory.apple_basket_hist
+    display_name: Apple basket history              # removed: search only
+    description: SCD Type 2 history of which basket holds each apple; one row per version.
+    synonyms: [apple placement history]             # removed: search only
+    tags: [scd2, inventory]                         # removed: search only, repeats description
+  accessor:
+    kind: snowflake
+    endpoint: acme-prod.snowflakecomputing.com
+    properties: {database: WAREHOUSE, schema: INVENTORY, object: APPLE_BASKET_HIST}
+    labels: {owner: inventory-team}
+  grain:
+    components:                                     # removed: the grain becomes a column set
+    - identity_id: apple                            # repeats definition (apple, [apple_id])
+      dataset_columns: [apple_id]
+      description: The apple whose placement is recorded.   # repeats the definition's text
+    - dataset_columns: [valid_from]
+      description: Start of the version.            # repeats the column's text
+    description: One row per apple per version.
+  columns:
+  - {name: apple_id, description: Apple identifier., synonyms: [fruit id], value_description: Pattern A-000000.}
+  - {name: basket_id, description: Basket holding the apple during the version., synonyms: [container id], value_description: Pattern B-0000.}
+  - {name: basket_status, description: Status of the basket during the version., synonyms: [sale status], value_description: "One of 'open', 'sold'."}
+  - {name: valid_from, description: "Start of the version, inclusive.", synonyms: [effective from], value_description: UTC timestamp.}
+  - {name: valid_to, description: "End of the version, exclusive.", synonyms: [effective to], value_description: "UTC timestamp; 9999-12-31 for the current version."}
+  entity_definitions:
+  - identity_id: apple
+    dataset_columns: [apple_id]
+    description: The apple placed in a basket.
+    entity_expression: ['upper(apple_id)']
+    entity_metadata: {expression_context: Snowflake SQL}   # repeats accessor.kind
+    entity_universe: partial
+    unique: false
+    total: true
+    conforms: true
+  - identity_id: basket
+    dataset_columns: [basket_id]
+    description: The basket holding the apple during the version.   # repeats the column's text
+    entity_expression: ['basket_id']                # the bare column
+    entity_metadata: {expression_context: Snowflake SQL}
+    entity_universe: partial
+    unique: false
+    total: true
+    conforms: unknown
+```
+
+**After.** The same content in the shape of 4.5.1. Column synonyms such as "fruit id" are expressed
+as synonyms of the logical entity `apple`.
+
+```yaml
+- node_id: wh.apple_basket_hist
+  qualified_name: warehouse.inventory.apple_basket_hist
+  description: SCD Type 2 history of which basket holds each apple; one row per version.
+  accessor:
+    kind: snowflake
+    endpoint: acme-prod.snowflakecomputing.com
+    properties: {database: WAREHOUSE, schema: INVENTORY, object: APPLE_BASKET_HIST}
+    labels: {owner: inventory-team}
+  grain:
+    columns: [apple_id, valid_from]
+    description: One row per apple per version.
+  columns:
+  - {name: apple_id, description: Apple identifier., value_description: Pattern A-000000.}
+  - {name: basket_id, description: Basket holding the apple during the version., value_description: Pattern B-0000.}
+  - {name: basket_status, description: Status of the basket during the version., value_description: "One of 'open', 'sold'."}
+  - {name: valid_from, description: "Start of the version, inclusive.", value_description: UTC timestamp.}
+  - {name: valid_to, description: "End of the version, exclusive.", value_description: "UTC timestamp; 9999-12-31 for the current version."}
+  entity_definitions:
+  - identity_id: apple
+    dataset_columns: [apple_id]
+    description: The apple placed in a basket.
+    entity_expression: ['upper(apple_id)']
+    entity_universe: partial
+    unique: false
+    total: true
+    conforms: true
+  - identity_id: basket
+    dataset_columns: [basket_id]
+    entity_universe: partial
+    unique: false
+    total: true
+    conforms: unknown
+```
+
+**What the build derives** (4.3–4.5):
+
+| Item | Value |
+| --- | --- |
+| Column positions | `apple_id` 0, `basket_id` 1, `basket_status` 2, `valid_from` 3, `valid_to` 4 (YAML order) |
+| Grain | `[0, 3]` |
+| Definitions' column sets | apple `[0]`, basket `[1]` |
+| Entities in the grain | apple, since `[0]` ⊂ `[0, 3]` |
+| Implied flags | none. Both definitions are a strict subset of the grain or outside it, so `unique: false` stands as authored. |
+
+**Implied flags on a current-version table.** If a second dataset held only current versions, with
+grain `[apple_id]`, the apple definition's columns would equal the grain. `unique: true` and
+`total: true` would then be implied and could be left out. Authoring `unique: false` there, the
+value copied from the history table, is a build error naming both values, and so is `unique: unknown`.
