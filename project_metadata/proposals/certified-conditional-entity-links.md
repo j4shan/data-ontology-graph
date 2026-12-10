@@ -452,8 +452,9 @@ revises it to match the new entity link:
 - Claims calculated from datasets are not recorded as logical link claims.
 - A join between two entities with no stated link is recorded with the existing `missing_link` gap
   (`system_design/functional.md` 2.6.1), not as a logical link.
-- A physical dataset copies the grain in the form of 4.5.2, and drops `display_name`, `synonyms`
-  and `tags` (`src/data_ontology_graph/akg/model.py:121–124`).
+- A physical dataset copies the grain in the form of 4.5.2, and drops the descriptor's
+  `display_name`, `synonyms` and `tags` and each column's `synonyms`
+  (`src/data_ontology_graph/akg/model.py:121–124, 134`). A logical entity keeps its `synonyms`.
 
 Phase 3 artifacts:
 
