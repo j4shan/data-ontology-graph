@@ -397,7 +397,7 @@ as synonyms of the logical entity `apple`.
 | --- | --- |
 | Column positions | `apple_id` 0, `basket_id` 1, `basket_status` 2, `valid_from` 3, `valid_to` 4 (YAML order) |
 | Grain | `[0, 3]` |
-| Definitions' column sets | apple `[0]`, basket `[1]` |
+| Definitions | apple first, basket second in the node's `D<n>` range (YAML order); column sets apple `[0]`, basket `[1]` |
 | Entities in the grain | apple, since `[0]` ⊂ `[0, 3]` |
 | Implied flags | none. Both definitions are a strict subset of the grain or outside it, so `unique: false` stands as authored. |
 

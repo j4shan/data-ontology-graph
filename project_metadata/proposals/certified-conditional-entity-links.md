@@ -227,9 +227,16 @@ Columns are numbered in the order the author wrote them:
 | Column position | `0…n-1` within a node, in the order of the node's `columns` list in the YAML | No. Used only inside the snapshot (4.4). |
 | `C<n>` | Ordinals 1…n over nodes in ascending `node_id` order, then each node's columns in YAML order. A node's columns form one contiguous range, so `C<n>` is the node's base ordinal plus the position. | Yes, as today (3.6.1). |
 
+Entity definitions follow the same rule:
+
+| ID | Assigned | Exposed |
+| --- | --- | --- |
+| `D<n>` | Ordinals 1…n over nodes in ascending `node_id` order, then each node's `entity_definitions` in YAML order | Yes, as today (3.6.1). |
+
 Nodes keep ascending `node_id` order, because the YAML directory spreads them across files and has
-no single document order. Entity definitions keep their existing snapshot-local ordinals (`D<n>`,
-3.6.1).
+no single document order. Everywhere a single YAML sequence exists, IDs follow its order. Natural
+keys still name objects in the YAML, such as a definition in a pivot (4.1.2), and stay unique, but
+they no longer order the IDs.
 
 ### 4.4 In-memory model and snapshot files
 
@@ -356,7 +363,7 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 
 - `project_metadata/product/graph-model.md` 3.10–3.17, and for the dataset layer 1.11–1.13 (implied
   flags), 2.2, 2.4 and 2.5
-- `project_metadata/system_design/functional.md` 3.1.7 (grain rule), 3.6.1 (`C<n>` order) and 4.2
+- `project_metadata/system_design/functional.md` 3.1.7 (grain rule), 3.6.1 (`C<n>` and `D<n>` order) and 4.2
 - `resources/schema/intermediary.schema.json` and its validator models
 - `src/data_ontology_graph/model/entity_relationship.py`, the snapshot that builds its index, and the
   persisted snapshot files (`system_design/functional.md` 3.4.3)
