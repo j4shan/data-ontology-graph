@@ -104,7 +104,7 @@ The change is delivered in three phases:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `entity_link_id` | yes | Sequence number, unique within the catalog, authored in the YAML (4.3). |
+| `entity_link_id` | — | Snapshot-local ID assigned at build, not authored (4.3). |
 | `relation` | yes | One statement of how the entities relate, in active voice with an action verb. |
 | `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
 | `dataset_ids` | no | Datasets where this link can be found. A pointer to help discovery: the claims and condition don't depend on which dataset is used. Absent means none are named. |
@@ -139,18 +139,11 @@ historical query needs.
 
 ### 4.3 Link identity
 
-`entity_link_id` is a sequence number written in the YAML, not assigned at build time.
-
-- **One place assigns it.** A build reads exactly one cross-entity relationship collection file
-  (`resources/schema/intermediary-directory.schema.json`; `product/functional.md` 2.2.2), so the
-  next number is one more than the largest in that file. The graph is immutable and maps every
-  object from YAML fields, so no service or counter is needed.
-- **Collisions are rejected.** If two authors or pre-processing runs pick the same number on
-  separate branches, build validation rejects the duplicate.
-- **Stable across builds.** The number is authored, not derived from a link's position, so adding
-  or removing a link never renumbers others, and AKGs and path results can cite it.
-- **Never reused.** A deleted link's number is not given to a new link, so an earlier citation never
-  points to a different statement.
+`entity_link_id` is a snapshot-local ID, unique within the snapshot, assigned at build as increasing
+ordinals 1…n in YAML document order. It is not authored. It is valid only in the snapshot that
+assigned it (`system_design/functional.md` 3.6.2), and, like every snapshot, it depends on no prior
+snapshot (`system_design/functional.md` 1.16): a rebuild may renumber links. Citations such as AKG
+logical links are read against the snapshot version recorded with them.
 
 ### 4.4 Snapshot and indexes
 
@@ -160,8 +153,7 @@ historical query needs.
 
 ### 4.5 Build validation
 
-- Every link has `entity_link_id`, `relation`, `multiplicity` and `match_existence`.
-- `entity_link_id` values are unique across the catalog.
+- Every link has `relation`, `multiplicity` and `match_existence`.
 - Relations are distinct within a pair, and a pair appears once.
 - Each `dataset_ids` entry names an existing dataset that holds entity definitions of both
   endpoints.

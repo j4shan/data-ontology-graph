@@ -65,33 +65,30 @@ source was used.
 
 ## A.3 Catalog shape
 
-Supports: problem 4; design doc 4.1. Field meanings are in 4.1.
+Supports: problem 4; design doc 4.1. Field meanings are in 4.1. `entity_link_id` is not authored; the
+build assigns 1–4 to these links in document order (4.3).
 
 ```yaml
 entity_relationships:
 - endpoints: [calendar_day, order]
   links:
-  - entity_link_id: 1
-    relation: An order is placed on one calendar day.
+  - relation: An order is placed on one calendar day.
     multiplicity: 1:many               # calendar_day → order
     match_existence: [optional, always] # calendar_day, order
     dataset_ids: [sales.fact_order]
-  - entity_link_id: 2
-    relation: An order is shipped on one calendar day once it ships.
+  - relation: An order is shipped on one calendar day once it ships.
     condition: Only orders that have shipped.
     multiplicity: 1:many
     match_existence: [optional, optional]
     dataset_ids: [sales.fact_order, logistics.shipment]
 - endpoints: [apple, basket]
   links:
-  - entity_link_id: 3
-    relation: An apple is sold in one basket.
+  - relation: An apple is sold in one basket.
     condition: Only baskets that have been sold.
     multiplicity: many:1               # apple → basket
     match_existence: [optional, always]
     dataset_ids: [wh.apple_basket_hist, sales.basket_sale_item]
-  - entity_link_id: 4
-    relation: An apple is held in one basket.
+  - relation: An apple is held in one basket.
     condition: At any one point in time.
     multiplicity: many:1
     match_existence: [optional, optional]
@@ -103,7 +100,7 @@ entity_relationships:
   say `optional` or `unknown` for both, so the "placed on" claim is lost; two links state each.
 - The apple pair carries two links with different conditions. "Sold" is a condition on the
   `basket` entity, not a separate entity.
-- Link 2 lists two datasets: `dataset_ids` says where the link can be found and doesn't scope the
+- The second link lists two datasets: `dataset_ids` says where the link can be found and doesn't scope the
   condition.
 
 ## A.4 Applying a condition to a dataset
