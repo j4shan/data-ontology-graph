@@ -300,10 +300,10 @@ Supports: design doc 4.1–4.4.
 
 ## A.8 A dataset node before and after
 
-Supports: problem 5; design doc 4.3–4.5.
+Supports: problem 5; design doc 4.3–4.5 and 4.7.
 
-**Before.** The SCD Type 2 table of A.1, with every current field set. The comments mark the fields
-4.5.1 removes.
+**Before.** The SCD Type 2 table of A.1, with every current field set. The comments mark what 4.5.1
+removes or merges.
 
 ```yaml
 - node_id: wh.apple_basket_hist
@@ -326,13 +326,13 @@ Supports: problem 5; design doc 4.3–4.5.
     - dataset_columns: [valid_from]
       description: Start of the version.            # repeats the column's text
     description: One row per apple per version.
-  columns:
+  columns:                                          # synonyms removed; value_description merged
   - {name: apple_id, description: Apple identifier., synonyms: [fruit id], value_description: Pattern A-000000.}
   - {name: basket_id, description: Basket holding the apple during the version., synonyms: [container id], value_description: Pattern B-0000.}
   - {name: basket_status, description: Status of the basket during the version., synonyms: [sale status], value_description: "One of 'open', 'sold'."}
   - {name: valid_from, description: "Start of the version, inclusive.", synonyms: [effective from], value_description: UTC timestamp.}
   - {name: valid_to, description: "End of the version, exclusive.", synonyms: [effective to], value_description: "UTC timestamp; 9999-12-31 for the current version."}
-  entity_definitions:
+  entity_definitions:                               # description, entity_expression, entity_metadata merged
   - identity_id: apple
     dataset_columns: [apple_id]
     description: The apple placed in a basket.
@@ -369,21 +369,20 @@ as synonyms of the logical entity `apple`.
     columns: [apple_id, valid_from]
     description: One row per apple per version.
   columns:
-  - {name: apple_id, description: Apple identifier., value_description: Pattern A-000000.}
-  - {name: basket_id, description: Basket holding the apple during the version., value_description: Pattern B-0000.}
-  - {name: basket_status, description: Status of the basket during the version., value_description: "One of 'open', 'sold'."}
-  - {name: valid_from, description: "Start of the version, inclusive.", value_description: UTC timestamp.}
-  - {name: valid_to, description: "End of the version, exclusive.", value_description: "UTC timestamp; 9999-12-31 for the current version."}
+  - {name: apple_id, description: "Apple identifier, pattern A-000000."}
+  - {name: basket_id, description: "Basket holding the apple during the version, pattern B-0000."}
+  - {name: basket_status, description: "Status of the basket during the version: 'open' or 'sold'."}
+  - {name: valid_from, description: "Start of the version, inclusive; UTC timestamp."}
+  - {name: valid_to, description: "End of the version, exclusive; UTC timestamp, 9999-12-31 for the current version."}
   entity_definitions:
   - identity_id: apple
     dataset_columns: [apple_id]
-    description: The apple placed in a basket.
-    entity_expression: ['upper(apple_id)']
+    expression: upper(apple_id); the apple placed in a basket
     entity_universe: partial
     unique: false
     total: true
     conforms: true
-  - identity_id: basket
+  - identity_id: basket                             # no expression: the bare column, described by it
     dataset_columns: [basket_id]
     entity_universe: partial
     unique: false
@@ -399,9 +398,8 @@ as synonyms of the logical entity `apple`.
 | Grain | `[0, 3]` |
 | Definitions | apple first, basket second in the node's `D<n>` range (YAML order); column sets apple `[0]`, basket `[1]` |
 | Entities in the grain | apple, since `[0]` ⊂ `[0, 3]` |
-| Implied flags | none. Both definitions are a strict subset of the grain or outside it, so `unique: false` stands as authored. |
 
-**Implied flags on a current-version table.** If a second dataset held only current versions, with
-grain `[apple_id]`, the apple definition's columns would equal the grain. `unique: true` and
-`total: true` would then be implied and could be left out. Authoring `unique: false` there, the
-value copied from the history table, is a build error naming both values, and so is `unique: unknown`.
+**A check during input preparation** (4.7). If a second dataset held only current versions, with
+grain `[apple_id]`, the apple definition's columns would equal the grain, so it must be
+`unique: true` and `total: true`. Copying `unique: false` from the history table is reported to the
+author before the YAML is built. The build itself accepts whatever valid value is authored.

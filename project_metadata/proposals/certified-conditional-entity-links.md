@@ -34,8 +34,8 @@ dataset layer those links are realized on.
 5. **The dataset layer repeats itself and leaves row identity undefined.** Names, synonyms and tags
    for discovery sit on datasets, columns and logical entities alike, although discovery is the
    logical layer's job. The grain "describes one record boundary" but is never stated to be a key,
-   so no claim can follow from it, and each grain component repeats an entity definition's natural
-   key (A.8).
+   and each grain component repeats an entity definition's natural key. Columns and definitions
+   split their text across several fields, although every reader is an AI agent (A.8).
 
 ## 2. Evidence
 
@@ -117,9 +117,13 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
 6. **Discovery is semantic and belongs to the logical layer.** Agents find entities and links by
    their names, synonyms, descriptions and relation text. The dataset layer keeps only what is
    needed to reach the data, write SQL and check it.
-7. **A fact is authored once; what follows from it is derived.** The grain is the row key, and the
-   entities in it follow from its columns and the definitions on them. A flag that the YAML already
-   implies is not written again.
+7. **A fact is authored once.** The grain is the row key, and the entities in it follow from its
+   columns and the definitions on them, so neither is repeated. Each column and each definition has
+   one text field.
+8. **The build checks the YAML; it does not complete it.** Every typed claim is authored. Claims
+   that follow from others, such as flags that follow from the grain, are checked while the input is
+   prepared (4.7), because the YAML is written by people and processed and validated by agents
+   before it is built.
 
 The change is delivered in three phases:
 
@@ -253,8 +257,8 @@ built from it by lookup.
   one base `C` ordinal per node.
 - **Column sets:** a grain and each definition's `dataset_columns` are stored as arrays of column
   positions, sorted ascending with no duplicates. A column set is a set, so the order the author
-  lists it in carries no meaning, and the sorted form makes equality an array comparison and the
-  subset tests of 4.5.3 a linear merge. A bitmask is not used, because it is compact only up to 64
+  lists it in carries no meaning, and the sorted form makes equality an array comparison and a
+  subset test, such as finding the definitions within the grain (4.5.2), a linear merge. A bitmask is not used, because it is compact only up to 64
   columns.
 - **Pivots:** a pair of definition ordinals per pivot, endpoints in order. The `node_id` is not
   stored, because both definitions belong to one dataset.
@@ -279,8 +283,8 @@ A dataset node holds what is needed to reach the data, write SQL and check it (p
 | `description` | no | What a row means and how the dataset was built, such as SCD Type 2. |
 | `accessor` | yes | `kind`, `endpoint`, `properties` and `labels`, unchanged (`graph-model.md` 2.3, 2.6, 2.7). `labels` is the only free key-value metadata on a dataset. |
 | `grain` | yes | The row key (4.5.2), or `unknown`. |
-| `columns` | yes | `name` (required), `description` and `value_description`. `value_description` stays separate: it holds encodings, codes and sentinel values that SQL literals and conditions depend on (A.4). |
-| `entity_definitions` | no | Unchanged fields, except that `unique`, `total` and `conforms` may be omitted where the YAML implies them (4.5.3). |
+| `columns` | yes | `name` (required) and `description`. The description states what the column holds and its encodings, codes and sentinel values, such as `9999-12-31` for the current version, which SQL literals and conditions depend on (A.4). |
+| `entity_definitions` | no | `identity_id`, `dataset_columns`, `expression` (4.5.3), `entity_universe`, `unique`, `total` and `conforms`. The four claims stay required. |
 
 Removed:
 
@@ -290,10 +294,8 @@ Removed:
 | `descriptor.display_name` | Read only by search; in every fixture it repeats the last segment of `qualified_name`, which search uses instead. |
 | `descriptor.synonyms`, `descriptor.tags`, `columns[].synonyms` | Read only by search (2.2). Discovery belongs to the logical layer, which keeps its names and synonyms. |
 | `grain.components`, with each component's `identity_id` and `description` | The grain is a set of columns (4.5.2). The entities in it follow from its columns and the definitions on them, and component text repeats definition and column text. |
-
-`entity_expression`, `entity_metadata` and a definition's `description` stay optional. Authors leave
-them out when they repeat other fields: an expression that is the bare column, a context that
-repeats `accessor.kind`, or a description that repeats the column's.
+| `columns[].value_description` | Merged into the column's `description`. An AI reader gains nothing from the split. |
+| A definition's `description`, `entity_expression` and `entity_metadata` | Merged into one `expression` (4.5.3). |
 
 #### 4.5.2 Grain
 
@@ -308,29 +310,36 @@ two records share one combination of grain values. The dataset has exactly one g
 (`graph-model.md` 2.4); an alternate key, such as a surrogate next to a natural key, is a definition
 with `unique` and `total` both `true`. The grain is the catalog's own claim about the data, typed
 like `unique` and `total`. It doesn't copy the source's primary-key or nullability constraints,
-which the graph doesn't reproduce (2.5), and the table need not declare any.
+which the graph doesn't reproduce (2.5), and the table need not declare any. Whether the
+definitions' flags agree with the grain is checked while the input is prepared (4.7).
 
 The entities that make up a record boundary are the definitions whose `dataset_columns` lie within
 the grain's columns. When one column set carries several logical entities (`graph-model.md` 1.6),
 they all take part. Identity depends on the columns, not on which entity a column is tagged as.
 
-#### 4.5.3 Implied claims
+#### 4.5.3 Entity definition
 
-For a definition D on a dataset with known grain G:
+```yaml
+- identity_id: apple
+  dataset_columns: [apple_id]
+  expression: upper(apple_id); the apple placed in a basket
+  entity_universe: partial
+  unique: false
+  total: true
+  conforms: true
+```
 
-| Case | Implied | Reason |
-| --- | --- | --- |
-| D's columns ⊇ G | `unique: true` | A superset of a key is a key, so a non-null instance of D appears in at most one record. |
-| D's columns = G | `unique: true`, `total: true` | The grain's columns are non-null in every record. |
-| D's columns ⊂ G, or overlap G only partly | nothing | D may repeat; for example, apple repeats across versions. |
-| `entity_universe: complete` | `conforms: true` | A complete definition conforms by definition (`graph-model.md` 1.13). |
+`dataset_columns` stays a structured set, because the build and the checks read it. It is part of
+the definition's natural key, names the definition in a pivot (4.1.2), is checked against the
+column inventory and the grain, drives relationships between definitions of one entity
+(`graph-model.md` 1.6, 3.x) and closes AKG SQL over declared columns.
 
-An implied flag may be omitted, and the snapshot stores the implied value as an ordinary typed
-value, so there is one value per claim. An authored flag must equal the implied value; any other
-value, `unknown` included, is a build error that names the dataset, the definition and both values.
-The conflict is reported, never resolved (`product/non_functional.md` 2.5), and nothing that is
-uncertain becomes known (2.4): the implied value follows from the authored grain or universe alone.
-With an `unknown` grain nothing is implied by it.
+`expression` is one optional free-text field for the agent. It may name the columns, a
+transformation, the context needed to read it, such as its dialect when that differs from
+`accessor.kind`, and the role the definition plays, such as order date rather than ship date. It is
+never parsed (`graph-model.md` 1.7). Absent, the bare columns identify the entity, and a one-column
+definition is described by its column's description; this replaces the effective-description rule
+(`graph-model.md` 1.9).
 
 ### 4.6 Build validation
 
@@ -349,26 +358,36 @@ All rules are checked at build time from the YAML alone. No key they use is pers
   differ. Pivots are distinct within a link.
 - A known grain lists at least one column, each a column of the node and listed once. This
   replaces the component rule of `system_design/functional.md` 3.1.7.
-- `unique`, `total` and `conforms` are each authored or implied (4.5.3), and an authored value
-  equals the implied one.
+- A definition's `expression`, when given, is non-blank.
 
-### 4.7 Pre-processing implied knowledge
+### 4.7 Input preparation
 
 Knowledge that the graph infers today becomes an input to authoring, not a graph feature. A
-pre-processing step outside graph build proposes candidate links, for example from pairs of
+preparation step outside graph build proposes candidate links, for example from pairs of
 entities that share a dataset and from their definitions' flags. A person reviews each candidate,
 writes its relation, condition and claims, and adds it to the YAML. Only reviewed links are built.
 
+The same step checks claims that follow from other claims, and reports a disagreement for the
+author to resolve:
+
+| If the YAML says | Then |
+| --- | --- |
+| A definition's columns contain all the grain's columns | It is `unique: true`, since any superset of a key is a key (2.3). |
+| A definition's columns are exactly the grain's columns | It is `unique: true` and `total: true`, since grain columns are non-null. |
+| `entity_universe: complete` | It is `conforms: true` (`graph-model.md` 1.13). |
+
+The build doesn't repeat these checks or fill in the values (principle 8).
+
 ### 4.8 Phase 1 artifacts
 
-- `project_metadata/product/graph-model.md` 3.10–3.17, and for the dataset layer 1.11–1.13 (implied
-  flags), 2.2, 2.4 and 2.5
+- `project_metadata/product/graph-model.md` 3.10–3.17, and for the dataset layer 1.7–1.9
+  (definition text), 2.2, 2.4 and 2.5
 - `project_metadata/system_design/functional.md` 3.1.7 (grain rule), 3.6.1 (`C<n>` and `D<n>` order) and 4.2
 - `resources/schema/intermediary.schema.json` and its validator models
 - `src/data_ontology_graph/model/entity_relationship.py`, the snapshot that builds its index, and the
   persisted snapshot files (`system_design/functional.md` 3.4.3)
 - `src/data_ontology_graph/model/dataset.py`, `builder/intermediary.py` and `model/snapshot.py`
-  (dataset fields, grain, implied flags and column positions), with one docstring per field shared
+  (dataset fields, grain, definition text and column positions), with one docstring per field shared
   by the schema models and the dataset model
 - Build validation
 - `tests/fixtures/*`: stated links for the business relationships each fixture needs, reviewed as in
@@ -399,8 +418,9 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
   route.
 - `snapshot_info` reports the number of entity links.
 - **Datasets** are returned in the shape of 4.5.1: `qualified_name` and `description` on the
-  dataset, a grain of column names, and no display name, synonyms or tags. `search` no longer
-  indexes those fields and uses `qualified_name` as a dataset's label.
+  dataset, a grain of column names, one description per column, one `expression` per definition,
+  and no display name, synonyms or tags. `search` no longer indexes the removed fields, searches a
+  definition's `expression`, and uses `qualified_name` as a dataset's label.
 
 ### 5.2 Removed
 
@@ -428,7 +448,7 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 - `project_metadata/product/graph-navigation.md` (entity links, path and link filters, and the self
   link "through two of its entity definitions on one dataset")
 - `project_metadata/product/object-search.md` (searchable names, synonyms and tags)
-- `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.4, 2.4.6, 2.4.8;
+- `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.4, 2.4.6, 2.4.8, 2.4.9;
   `non_functional.md` 1.5
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
@@ -453,8 +473,12 @@ revises it to match the new entity link:
 - A join between two entities with no stated link is recorded with the existing `missing_link` gap
   (`system_design/functional.md` 2.6.1), not as a logical link.
 - A physical dataset copies the grain in the form of 4.5.2, and drops the descriptor's
-  `display_name`, `synonyms` and `tags` and each column's `synonyms`
-  (`src/data_ontology_graph/akg/model.py:121–124, 134`). A logical entity keeps its `synonyms`.
+  `display_name`, `synonyms` and `tags` and each column's `synonyms` and `value_description`
+  (`src/data_ontology_graph/akg/model.py:121–124, 133–134`). A definition's `entity_expression`
+  list becomes the `expression` text (`akg/model.py:146`). A logical entity keeps its `synonyms`.
+- The rule for unknown domain literals reads the column description
+  (`skills/query-graph-api/references/akg-format.md:65`), and the export note no longer falls back
+  to `value_description` (`src/data_ontology_graph/akg/export.py:91`).
 
 Phase 3 artifacts:
 
