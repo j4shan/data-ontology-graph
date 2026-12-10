@@ -81,7 +81,7 @@ entity_relationships:
   - relation: An order is shipped on one calendar day once it ships.
     condition: Only orders that have shipped.
     multiplicity: 1:many
-    match_existence: [optional, optional]
+    match_existence: [optional, always]   # every shipped order has a ship day
     pivots:
     - node_id: sales.fact_order
       definitions: [[ship_date], [order_id]]
@@ -116,9 +116,12 @@ entity_relationships:
       definitions: [[emp_id], [manager_id]]
 ```
 
-- The `calendar_day`–`order` pair is the example in `graph-model.md` 3.11. "Placed on" holds for
-  every order and "shipped on" only for shipped orders. One claim set per pair (3.14, 3.15) can only
-  say `optional` or `unknown` for both, so the "placed on" claim is lost; two links state each.
+- The `calendar_day`–`order` pair is the example in `graph-model.md` 3.11, and the committed fixture
+  states it with one claim set covering both descriptions: `many:many`, `[optional, always]`
+  (`tests/fixtures/stated_relationships/catalog.yaml:24`). Each description alone is `1:many` (one
+  day, many orders; each order on one day), but together an order relates to up to two days, so the
+  combined multiplicity becomes `many:many` and the `1:many` claim of each is lost. Two links state
+  each with its own claims.
 - The apple pair carries two links with different conditions. "Sold" is a condition on the
   `basket` entity, not a separate entity.
 - The two `calendar_day`–`order` links share `sales.fact_order`, which holds two `calendar_day`
@@ -142,7 +145,8 @@ Supports: design doc 4.2.
 | Only orders that have shipped. | `sales.fact_order` | `ship_date IS NOT NULL` |
 
 One condition maps to different predicates, or none, on different datasets, so it is written once
-on the link in business terms.
+on the link in business terms. The mapping covers the condition only: choosing one version per
+instance on a history table, and other grain handling, stays with the agent in the physical layer.
 
 ## A.5 `find_paths` result counts with several links per step
 
@@ -202,7 +206,8 @@ Stated links don't form cliques automatically, so the duplicates the rule remove
 ### A.6.3 A shorter alternative is not guaranteed
 
 **Setup.** A path A → B → C over three different entities restates when every realization that
-passes the filters meets on one definition `b` of B on some dataset D. Take one such realization:
+passes the filters meets on some definition of B on some dataset, which may differ between
+realizations. Take one such realization, meeting on definition `b` of B on dataset D:
 step 1 is `a → b` on D, step 2 is `b → c` on D.
 
 **Today (inferred links).** `a` and `c` are both definitions on D, so an entity link A–C with the
@@ -221,7 +226,7 @@ path passed also holds for that one step:
 
 **Stated links only.** The guarantee rested on one step: "`a` and `c` share D, so the link A–C
 exists." With only stated links, A–C exists only if someone states it, so dropping a restating path
-can always leave the caller with no result.
+can leave the caller with no result.
 
 ### A.6.4 Self joins
 
@@ -249,9 +254,11 @@ manager's site.
   2. The self pivot ends on some definition `d`. If B appears on another dataset that A shares, the
      next step can start there. If B appears only on D, pivots exist from every definition of A on
      D to B, so one starts on a definition other than `d`.
+  3. A self step through a stated self relationship has a stated pivot, which never restates.
 
-**With claim filters (exhaustive check over the catalog above):** every combination of `unique` and
-`total` on the three definitions, every `multiplicity` filter of up to two values, every single
+**With claim filters (exhaustive check over the catalog above):** bounded to boolean `unique` and
+`total` (with `conforms: true`), `max_links` 2 and the single request employee → site. Within those
+bounds: every combination of `unique` and `total` on the three definitions, every `multiplicity` filter of up to two values, every single
 `match_existence` filter, and both orders, 8,192 requests in all. The result differed between
 `exclude_restatements` on and off in 12 requests, each with both a `multiplicity` and a
 `match_existence` filter; none differed without claim filters. In those 12, the filters remove the

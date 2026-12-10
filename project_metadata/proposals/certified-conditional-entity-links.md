@@ -108,7 +108,7 @@ A cross-entity relationship names its pair once, by the two `identity_id`s in `e
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `entity_link_id` | — | Snapshot-local ID assigned at build, not authored (4.3). |
-| `relation` | yes | One statement of how the entities relate, in active voice with an action verb. |
+| `relation` | yes | One statement of how the entities relate, with an action verb. |
 | `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
 | `labels` | for a self pair | Two short free-text labels, one per endpoint in endpoint order, naming what each endpoint is in this link, such as `[reporting employee, manager]`. Optional when the endpoints differ. |
 | `multiplicity` | yes | Read from `endpoints[0]` to `endpoints[1]`; `unknown` allowed. |
@@ -163,8 +163,7 @@ it uses (A.4).
 | --- | --- |
 | None | The claims always hold (`condition` omitted) |
 | Point in time | The claims hold at any one instant, not across history |
-| Subset or state | The claims hold for instances in a given state, or another subset |
-| Population | Match existence holds for a subset of one entity |
+| Subset or state | The claims hold for instances in a given state, or another subset of either entity |
 
 "Point in time" is separate from "subset or state" because it takes a parameter: a current-version
 filter gives one instant, while the condition says the claims hold at every instant, which a
@@ -227,8 +226,8 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 - `src/data_ontology_graph/model/entity_relationship.py`, the snapshot that builds its index, and the
   persisted snapshot files (`system_design/functional.md` 3.4.3)
 - Build validation
-- `tests/fixtures/*`: stated links for every pair that is linked today only by inference
-  (`lending` and `open_accessor` have none stated), and the model and validation tests
+- `tests/fixtures/*`: stated links for the business relationships each fixture needs, reviewed as in
+  4.6 (`lending` and `open_accessor` have none stated today), and the model and validation tests
 
 ## 5. Phase 2: service endpoints
 
@@ -260,7 +259,7 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 - **Inferred links:** inferred pivots (built from any two definitions on a shared dataset, as
   opposed to the stated pivots of 4.1.2), the `EntityLinks` structure that infers links from shared datasets,
   the claim calculation for entity links (`step_multiplicity`, `step_match_existence`), and
-  `link_kinds`. The calculation for relationships between definitions of one entity
+  `link_kinds` with its entry in `relaxations`. The calculation for relationships between definitions of one entity
   (`graph-model.md` 3.2, 3.3) stays.
 - **Restatement exclusion:** `exclude_restatements` and its entry in `relaxations`, with no
   replacement.
@@ -278,7 +277,8 @@ writes its relation, condition and claims, and adds it to the YAML. Only reviewe
 
 ### 5.3 Phase 2 artifacts
 
-- `project_metadata/product/graph-navigation.md` (entity links, path and link filters)
+- `project_metadata/product/graph-navigation.md` (entity links, path and link filters, and the self
+  link "through two of its entity definitions on one dataset")
 - `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.8;
   `non_functional.md` 1.5
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
@@ -300,6 +300,8 @@ revises it to match the new entity link:
 - The link's `condition` is carried into the AKG, so the physical layer and SQL show how the
   condition was applied to the chosen dataset.
 - Claims calculated from datasets are not recorded as logical link claims.
+- A join between two entities with no stated link is recorded with the existing `missing_link` gap
+  (`system_design/functional.md` 2.6.1), not as a logical link.
 
 Phase 3 artifacts:
 
