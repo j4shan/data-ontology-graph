@@ -88,7 +88,7 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
    condition are free text, so authors can capture realistic business meaning without a predicate
    language.
 5. **States are conditions, not entities.** A state such as "sold" is a condition on a link: `basket`
-   is the logical entity, and "only baskets that have been sold" is the condition.
+   is the logical entity, and "the basket has been sold" is the condition.
 
 The change is delivered in three phases:
 
@@ -108,26 +108,35 @@ A cross-entity relationship names its pair once, by the two `identity_id`s in `e
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `entity_link_id` | — | Snapshot-local ID assigned at build, not authored (4.3). |
-| `relation` | yes | One statement of how the entities relate, with an action verb. |
-| `condition` | no | Free text, in business terms: when the claims hold. Absent means they hold unconditionally. |
-| `labels` | for a self pair | Two short free-text labels, one per endpoint in endpoint order, naming what each endpoint is in this link, such as `[reporting employee, manager]`. Optional when the endpoints differ. |
-| `multiplicity` | yes | Read from `endpoints[0]` to `endpoints[1]`; `unknown` allowed. |
-| `match_existence` | yes | Two values, one per endpoint in endpoint order; `unknown` allowed. |
-| `pivots` | no | Stated datasets that realize the link (4.1.2). Absent means none are named. |
+| `relation` | yes | A verb phrase with an action verb, read from subject to object, such as `is placed on`. It states no quantity: cardinality is only in the claims. |
+| `reverse` | no | `false` (default): `endpoints[0]` is the subject. `true`: `endpoints[1]` is the subject. Not allowed on a self pair. |
+| `condition` | no | A clause in business terms, read after "when", such as `the order has shipped`. Absent means the claims hold unconditionally. |
+| `multiplicity` | yes | Read from subject to object; `unknown` allowed. |
+| `match_existence` | yes | Two values, `[subject, object]`; `unknown` allowed. |
+| `labels` | for a self pair | Two short free-text labels in endpoint order, naming what each endpoint is in this link, such as `[reporting employee, manager]`. Optional when the endpoints differ. |
+| `pivots` | no | Stated datasets that realize the link, definitions in endpoint order (4.1.2). Absent means none are named. |
+
+A link reads as one sentence: ⟨subject⟩ ⟨relation⟩ ⟨object⟩ [when ⟨condition⟩], for example "order
+is placed on calendar_day" or "order is shipped on calendar_day when the order has shipped".
+Everything the author writes about the sentence (`relation`, `multiplicity`, `match_existence`)
+reads in the sentence's direction, so the phrase and the claims can't point opposite ways. Fields
+that describe the endpoints (`labels`, `pivots`) follow endpoint order. The build normalizes the
+claims to endpoint order, mirroring them when `reverse` is `true`.
 
 A link records no provenance (who wrote or reviewed it) in this release. The catalog shape is shown
-in A.3.
+in A.3; the two layers are drawn in A.7.
 
 #### 4.1.1 Readings
 
-Every link has two readings: **forward**, from `endpoints[0]` to `endpoints[1]`, with the claims as
-written, and **reverse**, with the claims mirrored. The relation text may name either endpoint as its
-grammatical subject; the claims always follow endpoint order.
+After normalization, every link has two readings: **forward**, from `endpoints[0]` to
+`endpoints[1]`, and **reverse**, with the claims mirrored. A response shows the relation in the
+direction travelled, marked as reversed when travel runs from object to subject.
 
 - When the endpoints differ, the entity a traversal starts from selects the reading.
 - In a self pair both readings start from the same entity, so the entity can't select one. The
   labels name the readings instead: forward goes from `labels[0]` to `labels[1]` ("reporting
-  employee" to "manager"), and reverse goes back. This makes the endpoints positions that work
+  employee reports to manager"), and reverse goes back. `reverse` would only swap the labels, so it
+  is not allowed on a self pair, and each self link has one form. This makes the endpoints positions that work
   like role names in an ER model.
 
 A link with its labels is complete in the logical layer. It can be read, filtered and traversed
@@ -155,8 +164,8 @@ claims and condition belong to the link and don't depend on which pivot is used.
 
 ### 4.2 Conditions
 
-A condition is written in business terms, not as a predicate on one table's columns, because it
-belongs to the link and not to any dataset. The agent maps it onto the columns of whichever dataset
+A condition is a clause read after "when", written in business terms, not as a predicate on one
+table's columns, because it belongs to the link and not to any dataset. The agent maps it onto the columns of whichever dataset
 it uses (A.4).
 
 | Kind | Meaning |
@@ -190,8 +199,9 @@ built from it by lookup.
 - **Entities:** one row per `entity_id`, holding `identity_id`, name and the other registry fields.
   The snapshot persists the `identity_id` → `entity_id` map. The service resolves each request's
   `identity_id` through it once, and works on integers from then on.
-- **Links:** one row per `entity_link_id`, holding the two endpoint `entity_id`s, claim values as
-  enum codes, and `relation`, `condition` and `labels` as references into a shared string table.
+- **Links:** one row per `entity_link_id`, holding the two endpoint `entity_id`s, the `reverse`
+  flag, claim values as enum codes normalized to endpoint order, and `relation`, `condition` and
+  `labels` as references into a shared string table.
 - **Pivots:** a pair of definition ordinals per pivot, endpoints in order. The `node_id` is not
   stored, because both definitions belong to one dataset.
 - **Indexes:** each unordered pair of `entity_id`s to its links; each `entity_id` to its links, for
@@ -204,10 +214,16 @@ built from it by lookup.
 
 ### 4.5 Build validation
 
-- Every link has `relation`, `multiplicity` and `match_existence`.
-- Relations are distinct within a pair, and a pair appears once.
-- A self-pair link has two labels, both non-blank and different from each other. Labels on any
-  link, when given, are two non-blank values.
+All rules are checked at build time from the YAML alone. No key they use is persisted.
+
+- A pair appears once, and its `links` list is not empty.
+- Every link has a non-blank `relation`, `multiplicity` and `match_existence`.
+- No two links in a pair have the same (`relation`, `reverse`, `condition`), with an absent condition
+  as its own value, text compared after trimming and collapsing whitespace, case kept. Duplicates
+  are rejected, not merged, and the build report names the pair, the key and each link's position
+  in the document, so conflicting claims are never hidden (`product/non_functional.md` 2.5).
+- A self-pair link has two labels, both non-blank and different from each other, and no
+  `reverse: true`. Labels on any link, when given, are two non-blank values.
 - Each pivot names an existing dataset, and for each endpoint an existing definition of that
   endpoint's entity on it with exactly those `dataset_columns`. In a self pair the two definitions
   differ. Pivots are distinct within a link.

@@ -65,23 +65,25 @@ source was used.
 
 ## A.3 Catalog shape
 
-Supports: problem 4; design doc 4.1. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
+Supports: problem 4; design doc 4.1 and 4.5. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
 here). `entity_link_id` is not authored; the build assigns 1–5 to these links in document order (4.3).
 
 ```yaml
 entity_relationships:
 - endpoints: [calendar_day, order]
   links:
-  - relation: An order is placed on one calendar day.
-    multiplicity: 1:many               # calendar_day → order
-    match_existence: [optional, always] # calendar_day, order
+  - relation: is placed on              # order is placed on calendar_day
+    reverse: true
+    multiplicity: many:1                # order → calendar_day
+    match_existence: [always, optional] # order, calendar_day
     pivots:
     - node_id: sales.fact_order
-      definitions: [[order_date], [order_id]]
-  - relation: An order is shipped on one calendar day once it ships.
-    condition: Only orders that have shipped.
-    multiplicity: 1:many
-    match_existence: [optional, always]   # every shipped order has a ship day
+      definitions: [[order_date], [order_id]]   # endpoint order: calendar_day, order
+  - relation: is shipped on
+    reverse: true
+    condition: the order has shipped
+    multiplicity: many:1
+    match_existence: [always, optional] # every shipped order has a ship day
     pivots:
     - node_id: sales.fact_order
       definitions: [[ship_date], [order_id]]
@@ -89,17 +91,17 @@ entity_relationships:
       definitions: [[ship_date], [order_id]]
 - endpoints: [apple, basket]
   links:
-  - relation: An apple is sold in one basket.
-    condition: Only baskets that have been sold.
-    multiplicity: many:1               # apple → basket
+  - relation: is sold in                # apple is sold in basket
+    condition: the basket has been sold
+    multiplicity: many:1                # apple → basket
     match_existence: [optional, always]
     pivots:
     - node_id: wh.apple_basket_hist
       definitions: [[apple_id], [basket_id]]
     - node_id: sales.basket_sale_item
       definitions: [[apple_id], [basket_id]]
-  - relation: An apple is held in one basket.
-    condition: At any one point in time.
+  - relation: is held in
+    condition: observed at a single point in time
     multiplicity: many:1
     match_existence: [optional, optional]
     pivots:
@@ -107,9 +109,9 @@ entity_relationships:
       definitions: [[apple_id], [basket_id]]
 - endpoints: [employee, employee]
   links:
-  - relation: An employee reports to one manager, who is also an employee.
+  - relation: reports to                # reporting employee reports to manager
     labels: [reporting employee, manager]
-    multiplicity: many:1               # reporting employee → manager
+    multiplicity: many:1
     match_existence: [optional, optional]
     pivots:
     - node_id: hr.employee
@@ -128,6 +130,9 @@ entity_relationships:
   definitions. Their pivots say which column realizes which link: `order_date` for "placed on",
   `ship_date` for "shipped on".
 - The second link has two pivots; the condition belongs to the link, not to either pivot.
+- The `calendar_day`–`order` links use `reverse: true`, so each sentence starts from `order` and
+  the claims read order → calendar_day, while `pivots` stay in endpoint order. The build stores
+  them normalized as `1:many` and `[optional, always]` in endpoint order.
 - The self pair needs labels: forward reads reporting employee → manager (`many:1`), reverse reads
   manager → reporting employees (`1:many`). Its pivot fixes `emp_id` as the reporting employee and
   `manager_id` as the manager.
@@ -138,11 +143,11 @@ Supports: design doc 4.2.
 
 | Condition | Dataset | What the agent applies |
 | --- | --- | --- |
-| At any one point in time. | `wh.apple_basket_hist` (SCD Type 2) | `valid_from <= t AND t < valid_to` for a chosen `t`, or as of each fact's event time |
-| At any one point in time. | A current-state table | Nothing: the table holds one instant |
-| Only baskets that have been sold. | `wh.apple_basket_hist` | `basket_status = 'sold'` |
-| Only baskets that have been sold. | `sales.basket_sale_item` | Nothing: every row is a sale |
-| Only orders that have shipped. | `sales.fact_order` | `ship_date IS NOT NULL` |
+| observed at a single point in time | `wh.apple_basket_hist` (SCD Type 2) | `valid_from <= t AND t < valid_to` for a chosen `t`, or as of each fact's event time |
+| observed at a single point in time | A current-state table | Nothing: the table holds one instant |
+| the basket has been sold | `wh.apple_basket_hist` | `basket_status = 'sold'` |
+| the basket has been sold | `sales.basket_sale_item` | Nothing: every row is a sale |
+| the order has shipped | `sales.fact_order` | `ship_date IS NOT NULL` |
 
 One condition maps to different predicates, or none, on different datasets, so it is written once
 on the link in business terms. The mapping covers the condition only: choosing one version per
@@ -276,3 +281,19 @@ and total; `manager_id` not unique, not total; `site_id` unique, not total; filt
 So today the rule's role for self joins is to stop the same-row reading from standing in for the
 manager's site. Under stated links, the self link ("An employee reports to one manager.") and the
 employee–site link state the meaning, and the agent writes the self join to the manager's row.
+
+## A.7 The model in two layers
+
+Supports: design doc 4.1–4.4.
+
+![Entity link model: logical layer above, dataset layer below](certified-conditional-entity-links-model.svg)
+
+- **Logical layer:** entities and certified entity links. Each link reads as one sentence, with its
+  claims read from subject to object. L1 and L2 are two links on one pair, and L3 is a self link
+  whose labels name its two readings. Nothing here needs a dataset.
+- **Stated pivots:** optional, per link. Each one names one dataset and one definition per
+  endpoint, in endpoint order, and is stored as a pair of definition ordinals.
+- **Dataset layer:** datasets and their entity definitions. `sales.fact_order` holds two
+  `calendar_day` definitions; the pivots say that L1 uses `order_date` (D5) and L2 uses `ship_date`
+  (D6).
+- **IDs:** `entity_id`, `L<n>` and `D<n>` are assigned at build and valid only in their snapshot.
