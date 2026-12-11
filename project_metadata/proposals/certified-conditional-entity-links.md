@@ -57,6 +57,7 @@ now state the design (4.8).
 | `system_design/functional.md` 2.3.12 | `get_entity_links`: "A link passes a claim filter when one pivot (2.3.7) passes it." |
 | `system_design/functional.md` 2.3.12 (paging) | `get_entity_links` lists one item per related entity and pages them with `limit` and a cursor; `target_identity_ids` keeps only the listed entities, and may name the requested entity for a self link made from two of its definitions on one dataset. |
 | `system_design/functional.md` 2.4.4, 2.4.6 | `get_dataset` takes `detail`; `standard` returns `descriptor.description`, and `full` adds `descriptor.display_name`, `synonyms` and `tags`. |
+| `system_design/functional.md` 2.2.2 | Search candidates match descriptions, column and entity metadata, synonyms and tags of every kind, and a cross-entity relationship's descriptions. |
 | `system_design/functional.md` 2.3.3, 2.3.10, 2.3.11 | `get_dataset_edges` pages each source definition's edges with `limit` and a cursor, and above `fan_out_threshold` returns a histogram cut to the top 20 logical entities. |
 | `system_design/functional.md` 2.3.5 | `get_entity_definitions` pages whole datasets with a cursor, and above `dataset_threshold` returns a top-20 histogram. |
 | `system_design/functional.md` 2.3.6 | `find_paths` pages its ranked routes with `limit` and a cursor. |
@@ -128,7 +129,9 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
    example, "the basket has been sold" can be a condition on a link to `basket`, or the author can
    define a sold basket as a logical entity.
 6. **Discovery is semantic and belongs to the logical layer.** Agents find entities and links by
-   their names, synonyms, descriptions and relation text. The dataset layer keeps only what is
+   reading their names, synonyms, descriptions and relation text. The service doesn't attempt
+   semantic matching: its search matches only fields with a bounded structure, such as IDs and
+   names, and no free text (5.1). The dataset layer keeps only what is
    needed to reach the data, write SQL and check it.
 7. **A fact is authored once.** The grain is the row key, and the entities in it follow from its
    columns and the definitions on them, so neither is repeated. Each column and each definition has
@@ -146,8 +149,8 @@ The change is delivered in three phases:
 | Phase | Covers |
 | --- | --- |
 | 1 | Data model and data structures: the catalog YAML, its schema and validator models, the snapshot and its indexes, and build validation (section 4) |
-| 2 | Service endpoints and their contracts: request and response contracts, path search and the skill's API reference (section 5) |
-| 3 | AKG schema (section 6) |
+| 2 | Service endpoints and their contracts: request and response contracts, path search and search (section 5) |
+| 3 | AKG schema, and the `query-graph-api` skill with its CLI client (section 6) |
 
 ## 4. Phase 1: data model and data structures
 
@@ -444,12 +447,27 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 - `snapshot_info` reports the number of entity links.
 - **Datasets** are returned in the shape of 4.5.1: `qualified_name` and `description` on the
   dataset, a grain of column names, one description per column, one `expression` per definition,
-  and no display name, synonyms or tags. `search` no longer indexes the removed fields, searches a
-  definition's `expression`, and uses `qualified_name` as a dataset's label.
+  and no display name, synonyms or tags.
+- **`search` matches only fields with a bounded structure** (principle 6). Free text is not
+  indexed: descriptions, a definition's `expression`, and a link's `relation`, `condition` and
+  `labels`. Agents read those through the lookups.
+
+  | Kind | Matches |
+  | --- | --- |
+  | `column` | The column name |
+  | `dataset` | `node_id`, `qualified_name`, and the accessor's `kind`, `endpoint`, label keys and values, and property keys and string values |
+  | `entity_definition` | `identity_id` and the `dataset_columns` names |
+  | `identity` | `identity_id`, name and synonyms |
+
+  - Word-by-word matching (`phrase`, `all_words`) applies to `qualified_name` and logical entity
+    names. A dataset's label is its `qualified_name`.
+  - The `entity_definition` subject row shows `expression` in place of `entity_expression`.
+  - Links are found from an entity: `search` finds its `identity_id`, and `get_entity_links`
+    lists its links, or with `target_identity_ids` the links of one pair or of a self pair.
 - **`get_dataset`** defaults to `standard`, which returns the dataset's `description`, grain,
   columns and definitions within the column threshold (5.2); `full` returns all of them and no
   display name, synonyms or tags. `column_names`, `column_query` and `identity_ids` keep their
-  meaning, and `column_query` matches a column's `name` and `description`. `column_count`,
+  meaning, and `column_query` matches a column's name. `column_count`,
   `entity_definition_count` and `filtered` are unchanged.
 
 ### 5.2 Response bounds
@@ -502,6 +520,9 @@ keep their ranked cut and bound only the detail within it:
 - **`get_entity_links` paging:** `limit`, `cursor`, `truncated` and `next_cursor`, and the
   per-entity `multiplicities`, `match_existences`, `dataset_count`, `common_dataset_count` and
   `stated` fields.
+- **Search:** the `entity_relationship` kind; indexing of descriptions, `entity_expression`,
+  `entity_metadata`, `value_description`, dataset and column synonyms, tags and `display_name`;
+  and the placeholder exclusion (`N/A`, `TBD` and the like), which applied only to descriptions.
 - **Paging and aggregation:** `essential` detail; `get_dataset_edges` `limit`, `cursor`,
   `next_cursor`, `fan_out_threshold`, `view` and the top-20 histogram cut; `get_entity_definitions`
   `dataset_threshold`, `view`, page size, `cursor`, `next_cursor` and the top-20 histogram;
@@ -525,25 +546,23 @@ keep their ranked cut and bound only the detail within it:
 - `project_metadata/product/graph-navigation.md` (entity links, path and link filters, the self
   link "through two of its entity definitions on one dataset", the entity link count, and bounded
   continuation for every method)
-- `project_metadata/product/object-search.md` (searchable names, synonyms and tags, and the
-  `get_dataset` lookup and continuation for `get_entity_definitions`)
-- `project_metadata/product/graph-api-skill.md` 3.2 (`get_dataset` and `get_entity_links` filters)
-- `project_metadata/system_design/functional.md` 2.3.1–2.3.3, 2.3.5–2.3.7, 2.3.10–2.3.12, 2.4.1–2.4.4,
-  2.4.6–2.4.9, 2.6.4;
+- `project_metadata/product/object-search.md` (searchable kinds and fields, the placeholder
+  exclusion, multi-word matching, and the `get_dataset` lookup and continuation for
+  `get_entity_definitions`)
+- `project_metadata/system_design/functional.md` 2.2.1–2.2.8, 2.3.1–2.3.3, 2.3.5–2.3.7,
+  2.3.10–2.3.12, 2.4.1–2.4.4, 2.4.6–2.4.9;
   `non_functional.md` 1.5
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/query/edge_discovery.py`,
   `src/data_ontology_graph/query/entity_definitions.py`, `src/data_ontology_graph/model/derivation.py`
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
   `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/service/search.py`,
-  `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/`; in `contracts.py`,
+  `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/server.py` and
+  `rpc/protocol.py`; in `contracts.py`,
   `EntityLinksRequest` and `DatasetDetail` (its `descriptor` field); in `read.py`,
   `get_entity_links` and `_column_matches`
-- `skills/query-graph-api/` (SKILL.md workflow steps that call these endpoints, including the
-  grain and `value_description` check at `SKILL.md:51` and the `target_identity_ids` guidance at
-  `:79`, and `references/graph-api.md`)
 - Response fixtures (`tests/fixtures/*/responses.jsonl`) and the entity link and path tests
 
-## 6. Phase 3: AKG schema
+## 6. Phase 3: AKG schema, skill and client
 
 The AKG's `logical` layer records entity links (`system_design/functional.md` 2.6.1). Phase 3
 revises it to match the new entity link:
@@ -565,10 +584,25 @@ revises it to match the new entity link:
   (`skills/query-graph-api/references/akg-format.md:65`), and the export note no longer falls back
   to `value_description` (`src/data_ontology_graph/akg/export.py:91`).
 
+The `query-graph-api` skill, the `data-ontology-graph-client` CLI and the AKG checker's graph
+resolution follow the phase 2 endpoints and response bounds (5.2):
+
+- The skill's workflow and API reference describe the new contracts, including the grain and
+  `value_description` check at `SKILL.md:51` and the `target_identity_ids` guidance at `:79`.
+- Graph resolution reads entity links and datasets under the new contracts. Today it reads the
+  `get_entity_definitions` aggregated view (`akg/resolve.py:51`), pages `get_entity_links` and
+  compares its `stated` block (`:53–67, 183–193`), reads `get_dataset` at its default detail
+  (`:70, 320`), and exports `stated.descriptions` (`akg/export.py:61–66`).
+
 Phase 3 artifacts:
 
 - `resources/schema/akg.schema.json` and its validator model, and the mirrored copy
   `skills/query-graph-api/references/akg.schema.json`
-- `skills/query-graph-api/references/akg-format.md` and the AKG parts of `SKILL.md`
-- `project_metadata/system_design/functional.md` 2.6.x and `product/graph-api-skill.md`
+- `skills/query-graph-api/references/akg-format.md`
+- `project_metadata/system_design/functional.md` 2.5.2, 2.6.x (including 2.6.4) and
+  `product/graph-api-skill.md` (including 3.2)
+- `skills/query-graph-api/SKILL.md` (its AKG parts and the workflow steps that call the endpoints) and
+  `references/graph-api.md`
+- `src/data_ontology_graph/rpc/client.py`, `src/data_ontology_graph/akg/resolve.py` and
+  `akg/export.py`
 - AKG fixtures (`tests/fixtures/*/akg-*`) and the AKG contract tests
