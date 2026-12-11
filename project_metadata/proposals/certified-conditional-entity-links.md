@@ -16,7 +16,7 @@ contracts and code are all internal and change freely; no migration path is prov
 
 Entity links are meant to carry logical-layer knowledge: how business entities relate,
 independently of any table. Today they don't, for the first four reasons below. The fifth is in the
-dataset layer those links are realized on.
+dataset layer those links are realized on, and the sixth in how the service bounds its responses.
 
 1. **The layers are mixed.** The graph service builds entity-link claims by lifting each
    dataset's `unique`, `total` and `conforms` flags up to the logical layer. Those flags describe
@@ -36,6 +36,9 @@ dataset layer those links are realized on.
    logical layer's job. The grain "describes one record boundary" but is never stated to be a key,
    and each grain component repeats an entity definition's natural key. Columns and definitions
    split their text across several fields, although every reader is an AI agent (A.8).
+6. **Bounded responses leave items out.** Paging limits, cursors and top-20 histograms cut the list
+   itself, so an agent that reads one page or an aggregated view sees a count of what it missed but
+   not which entities or datasets they are.
 
 ## 2. Evidence
 
@@ -51,6 +54,10 @@ dataset layer those links are realized on.
 | `system_design/functional.md` 2.3.12 | `get_entity_links`: "A link passes a claim filter when one pivot (2.3.7) passes it." |
 | `system_design/functional.md` 2.3.12 (paging) | `get_entity_links` lists one item per related entity and pages them with `limit` and a cursor; `target_identity_ids` keeps only the listed entities, and may name the requested entity for a self link made from two of its definitions on one dataset. |
 | `system_design/functional.md` 2.4.4, 2.4.6 | `get_dataset` takes `detail`; `standard` returns `descriptor.description`, and `full` adds `descriptor.display_name`, `synonyms` and `tags`. |
+| `system_design/functional.md` 2.3.3, 2.3.10, 2.3.11 | `get_dataset_edges` pages each source definition's edges with `limit` and a cursor, and above `fan_out_threshold` returns a histogram cut to the top 20 logical entities. |
+| `system_design/functional.md` 2.3.5 | `get_entity_definitions` pages whole datasets with a cursor, and above `dataset_threshold` returns a top-20 histogram. |
+| `system_design/functional.md` 2.3.6 | `find_paths` pages its ranked routes with `limit` and a cursor. |
+| `system_design/functional.md` 2.4.4 | `get_dataset` defaults to `full`, which returns every column with its text. |
 | `resources/schema/intermediary.schema.json` | Neither an entity definition nor a cross-entity relationship has a field for a condition. |
 | `product/graph-model.md` 2.2, 2.5 | A dataset's descriptor holds a display name, synonyms and tags; each column has synonyms. Logical entities also have a name and synonyms (1.2). |
 | `product/graph-model.md` 2.4 | The grain's components "together describe one record boundary". Nothing says the components identify a record. |
@@ -127,6 +134,9 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
    that follow from others, such as flags that follow from the grain, are checked while the input is
    prepared (4.7), because the YAML is written by people and processed and validated by agents
    before it is built.
+9. **A response that can't hold everything keeps breadth.** A list response never leaves out an
+   item. Above its threshold it drops detail, lists every item with its size, and the agent chooses
+   what to read in detail. A ranked response keeps its best results.
 
 The change is delivered in three phases:
 
@@ -402,31 +412,18 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 
 - **Only stated links.** `get_entity_links` and `find_paths` use only stated links. Entities that
   merely share a dataset are not linked. They remain reachable physically through
-  `get_dataset_edges` and `get_entity_definitions`, which are unchanged.
+  `get_dataset_edges` and `get_entity_definitions`, which list physical relationships as before
+  under the bounds of 5.2.
 - **Responses list links, not merged claims.** `get_entity_links` groups the links that pass the
   filters by related entity, in ID order. A group has the entity's `identity_id`, `name`,
   `link_count` and its links, and is never split. A self group appears only when a stated self pair
   exists.
-- **`get_entity_links` detail levels.** Discovery reads the neighbourhood at `standard`, and drill
-  down reads chosen entities at `full`:
-
-  | `detail` | Each link carries | Targets | Bound |
-  | --- | --- | --- | --- |
-  | `standard` (default) | `entity_link_id`, `relation`, reading, `condition`, `labels` and claims | Optional | The link threshold |
-  | `full` | Also its pivots, hydrated to `node_id`, definition IDs and columns | Required, at most 50 | None in the service; the client stashes a large response (`system_design/functional.md` 2.6.4) |
-
-  - The **link threshold** is a fixed server setting on the total number of links in a
-    `standard` response, each `L<n>` counted once, even when both readings of a self link pass.
-    It applies with or without targets, and the total it measures is the sum of the groups'
-    `link_count`s.
-  - Above it, a `standard` response lists every related entity as `[identity_id, link_count]`
-    with no links, and marks that it did so.
-  - No response leaves out a related entity: the method has no `limit` and no cursor.
-    `target_identity_ids` selects the entities to read in detail, and the `link_count`s let the
-    agent choose sets that fit the link threshold. An entity whose links alone exceed it is read
-    at `full`.
-  - `full` without `target_identity_ids` is invalid params.
-  - The response reports the number of related entities.
+- **`get_entity_links` detail levels.** At `standard`, each link has its `entity_link_id`,
+  `relation`, reading, `condition`, `labels` and claims; `full` adds its pivots, hydrated to
+  `node_id`, definition IDs and columns. The link threshold (5.2) counts each `L<n>` once, even when
+  both readings of a self link pass, so the total it measures is the sum of the groups'
+  `link_count`s. An entity whose links alone exceed it is read at `full`. The response reports the
+  number of related entities.
 - **Filters test each link's own claims, per reading** (4.1.1). When the endpoints differ, the
   start entity selects the reading. A self-pair link passes when either reading passes. Each listed
   link states the reading that passed, `forward` or `reverse`, with its labels, and a self-pair link
@@ -445,12 +442,53 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   dataset, a grain of column names, one description per column, one `expression` per definition,
   and no display name, synonyms or tags. `search` no longer indexes the removed fields, searches a
   definition's `expression`, and uses `qualified_name` as a dataset's label.
-- **`get_dataset` projection and filtering** keep their parameters. `standard` returns the
-  dataset's `description` in place of `descriptor.description`, and `full` no longer adds a
-  display name, synonyms or tags. `column_query` matches a column's `name` and `description`.
-  `column_count`, `entity_definition_count` and `filtered` are unchanged.
+- **`get_dataset`** defaults to `standard`, which returns the dataset's `description`, grain,
+  columns and definitions within the column threshold (5.2); `full` returns all of them and no
+  display name, synonyms or tags. `column_names`, `column_query` and `identity_ids` keep their
+  meaning, and `column_query` matches a column's `name` and `description`. `column_count`,
+  `entity_definition_count` and `filtered` are unchanged.
 
-### 5.2 Removed
+### 5.2 Response bounds
+
+Every method that lists a neighbourhood follows one set of rules (principle 9):
+
+1. It has one threshold, counted in the flattened detail items it returns, not in bytes. The
+   threshold is a fixed server setting, so a request always gets the same response.
+2. Its detail levels are `standard`, the default, for breadth, and `full`, for depth, where the
+   table lists one.
+3. When a `standard` response would exceed the threshold, it lists every value of the method's
+   drill-down selector with its size, and marks that it did so. No value is left out.
+4. It has no cursor. The agent reads in detail by passing selector values whose sizes fit the
+   threshold.
+5. `full` requires a selector and has no bound in the service; the client stashes a large response
+   (`system_design/functional.md` 2.6.4). `full` without a selector is invalid params.
+
+| Method | Threshold counts | Above it, `standard` lists | Selector | `full` |
+| --- | --- | --- | --- | --- |
+| `get_entity_links` | Links | Every related entity as `[identity_id, link_count]` | `target_identity_ids`, at most 50 | Adds pivots |
+| `get_dataset_edges` | Directed edges | Every target logical entity as `[identity_id, entity_definition_count, dataset_count]` | `target_identity_ids`, or the source `identity_id` with `from_dataset_columns` | Adds annotations, columns and definitions |
+| `get_entity_definitions` | Qualifying definitions | Every qualifying dataset as `[node_id, definition_count]` | `target_identity_ids` to narrow; `get_dataset` on chosen `node_id`s | None: `get_dataset` gives the depth |
+| `get_dataset` | Columns and definitions | Every column name, and each definition as `[identity_id, dataset_columns]` | `column_names`, `column_query`, `identity_ids` | Everything on the one dataset `node_id` names |
+
+`get_entity_definitions` lists datasets, not co-occurring entities, because a dataset that holds
+only the primary entity can't be selected through `target_identity_ids`. The aggregated views of
+`get_dataset_edges` and `get_entity_definitions` become these fallbacks, so neither keeps a
+`view` parameter.
+
+`find_paths` and `search` rank their results, and their full match sets can't be listed: path
+enumeration stops at 20,000 routes, and a common search term matches thousands of columns. They
+keep their ranked cut and bound only the detail within it:
+
+- **`find_paths`** keeps `limit` as the number of best routes, with `total`,
+  `total_is_lower_bound` and `relaxations`, and has no cursor. A link threshold counts the links on
+  the page; above it, each route is listed as its entity sequence with each step's `link_count`.
+  The agent narrows with `avoid_identity_ids`, participants, `max_links` and the claim filters, and
+  reads a step's links with `get_entity_links` at `full`.
+- **`search`** keeps its per-kind result limit with each group's `truncated`; it has no cursor.
+
+`get_relationship` returns one record and is unchanged.
+
+### 5.3 Removed
 
 - **Inferred links:** inferred pivots (built from any two definitions on a shared dataset, as
   opposed to the stated pivots of 4.1.2), the `EntityLinks` structure that infers links from shared datasets,
@@ -460,6 +498,10 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 - **`get_entity_links` paging:** `limit`, `cursor`, `truncated` and `next_cursor`, and the
   per-entity `multiplicities`, `match_existences`, `dataset_count`, `common_dataset_count` and
   `stated` fields.
+- **Paging and aggregation:** `essential` detail; `get_dataset_edges` `limit`, `cursor`,
+  `next_cursor`, `fan_out_threshold`, `view` and the top-20 histogram cut; `get_entity_definitions`
+  `dataset_threshold`, `view`, page size, `cursor`, `next_cursor` and the top-20 histogram;
+  `find_paths` `cursor` and `next_cursor`.
 - **Restatement exclusion:** `exclude_restatements` and its entry in `relaxations`, with no
   replacement.
   - The rule removes duplicate routes that inference creates. Every pair of entities on one table
@@ -474,17 +516,19 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   - The meaning the rule gives self joins today (the manager's site rather than the employee's own)
     is carried by stated links and applied by the agent when it writes the self join (A.6.4).
 
-### 5.3 Phase 2 artifacts
+### 5.4 Phase 2 artifacts
 
 - `project_metadata/product/graph-navigation.md` (entity links, path and link filters, the self
-  link "through two of its entity definitions on one dataset", and the entity link count and bounded
-  continuation)
+  link "through two of its entity definitions on one dataset", the entity link count, and bounded
+  continuation for every method)
 - `project_metadata/product/object-search.md` (searchable names, synonyms and tags, and the
-  `get_dataset` lookup)
+  `get_dataset` lookup and continuation for `get_entity_definitions`)
 - `project_metadata/product/graph-api-skill.md` 3.2 (`get_dataset` and `get_entity_links` filters)
-- `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.4, 2.4.6, 2.4.8, 2.4.9;
+- `project_metadata/system_design/functional.md` 2.3.1–2.3.3, 2.3.5–2.3.7, 2.3.10–2.3.12, 2.4.1–2.4.4,
+  2.4.6–2.4.9, 2.6.4;
   `non_functional.md` 1.5
-- `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
+- `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/query/edge_discovery.py`,
+  `src/data_ontology_graph/query/entity_definitions.py`, `src/data_ontology_graph/model/derivation.py`
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
   `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/service/search.py`,
   `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/`; in `contracts.py`,

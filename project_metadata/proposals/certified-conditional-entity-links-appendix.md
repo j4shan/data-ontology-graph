@@ -169,7 +169,7 @@ Identifying results by ordered entities keeps `total`, `limit`, ranking and pagi
 
 ## A.6 Restatement exclusion
 
-Supports: design doc 5.2.
+Supports: design doc 5.3.
 
 ### A.6.1 What a restatement is
 
