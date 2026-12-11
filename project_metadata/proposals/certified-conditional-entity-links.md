@@ -44,6 +44,9 @@ dataset layer those links are realized on, and the sixth in how the service boun
 
 ### 2.1 Current requirements
 
+The sources below are quoted as of `main` at `310d106`, before this design. The product docs
+now state the design (4.8).
+
 | Source | What it says |
 | --- | --- |
 | `product/graph-model.md` 3.11 | A cross-entity relationship has a list of descriptions, "one for each way the logical entities relate". "There is no separate verb or per-description identity." |
@@ -345,7 +348,7 @@ they all take part. Identity depends on the columns, not on which entity a colum
 `dataset_columns` stays a structured set, because the build and the checks read it. It is part of
 the definition's natural key, names the definition in a pivot (4.1.2), is checked against the
 column inventory and the grain, drives relationships between definitions of one entity
-(`graph-model.md` 1.6, 3.x) and closes AKG SQL over declared columns.
+(`graph-model.md` 1.6, 3.1–3.3) and closes AKG SQL over declared columns.
 
 `expression` is one optional free-text field for the agent. It may name the columns, a
 transformation, the context needed to read it, such as its dialect when that differs from
@@ -393,8 +396,9 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 
 ### 4.8 Phase 1 artifacts
 
-- `project_metadata/product/graph-model.md` 3.10–3.17, and for the dataset layer 1.7–1.9
-  (definition text), 2.2, 2.4 and 2.5
+- `project_metadata/product/graph-model.md` 1.3 (states as entities), 3.9–3.21 (entity links;
+  3.16 and 3.17 removed) and 4.1, and for the dataset layer 1.6–1.9 (definition text), 2.1, 2.2,
+  2.4 and 2.5; `product/functional.md` 2.2.6 (build report). Done.
 - `project_metadata/system_design/functional.md` 3.1.7 (grain rule), 3.6.1 (`C<n>` and `D<n>` order) and 4.2
 - `resources/schema/intermediary.schema.json` and its validator models
 - `src/data_ontology_graph/model/entity_relationship.py`, the snapshot that builds its index, and the
