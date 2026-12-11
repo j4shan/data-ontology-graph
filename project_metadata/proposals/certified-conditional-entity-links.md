@@ -287,7 +287,8 @@ built from it by lookup.
 - **Snapshot files:** the persisted cross-entity relationship file (`system_design/functional.md`
   3.4.3) holds the entity rows with their IDs and the links in this normalized form.
 - **Responses:** hydrated by lookup, turning `entity_id` into `identity_id` and name, definition
-  ordinals into `D<n>`, `node_id` and columns, and column positions into names and `C<n>`.
+  ordinals into `D<n>`, `node_id` and columns, and column positions into names and `C<n>`. A
+  column set is listed in position order.
 
 ### 4.5 Dataset layer
 
@@ -445,6 +446,9 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   order, which spans steps, a step lists only links that fit some converging ordering of the whole
   route.
 - `snapshot_info` reports the number of entity links.
+- **Every response and its inline documentation follow the phase 1 model.** A definition is
+  described as 4.5.3 defines, and docstrings, contract field descriptions and messages are updated
+  to match.
 - **Datasets** are returned in the shape of 4.5.1: `qualified_name` and `description` on the
   dataset, a grain of column names, one description per column, one `expression` per definition,
   and no display name, synonyms or tags.
