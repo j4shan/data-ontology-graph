@@ -49,14 +49,15 @@ dataset layer those links are realized on.
 | `product/graph-navigation.md` | An entity link joins two entities with definitions on a common dataset (inferred) or a stated relationship (stated). |
 | `system_design/functional.md` 2.3.7 | "Each way to make an entity link is a pivot … A link is usable when … some pivot passes the claim filters." |
 | `system_design/functional.md` 2.3.12 | `get_entity_links`: "A link passes a claim filter when one pivot (2.3.7) passes it." |
+| `system_design/functional.md` 2.3.12 (paging) | `get_entity_links` lists one item per related entity and pages them with `limit` and a cursor; `target_identity_ids` keeps only the listed entities, and may name the requested entity for a self link made from two of its definitions on one dataset. |
+| `system_design/functional.md` 2.4.4, 2.4.6 | `get_dataset` takes `detail`; `standard` returns `descriptor.description`, and `full` adds `descriptor.display_name`, `synonyms` and `tags`. |
 | `resources/schema/intermediary.schema.json` | Neither an entity definition nor a cross-entity relationship has a field for a condition. |
-
 | `product/graph-model.md` 2.2, 2.5 | A dataset's descriptor holds a display name, synonyms and tags; each column has synonyms. Logical entities also have a name and synonyms (1.2). |
 | `product/graph-model.md` 2.4 | The grain's components "together describe one record boundary". Nothing says the components identify a record. |
 | `system_design/functional.md` 3.1.7 | A grain component that names an `identity_id` must resolve to a definition with the same column set, so it repeats that definition's natural key. |
 
 The term "pivot" is defined only in the system design, but it appears in agent-facing text
-(`skills/query-graph-api/references/graph-api.md:312`, "unknown on every pivot").
+(`skills/query-graph-api/references/graph-api.md:316`, "unknown on every pivot").
 
 ### 2.2 Current implementation
 
@@ -67,8 +68,9 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
 | `src/data_ontology_graph/model/derivation.py:58` `step_multiplicity`, `:68` `step_match_existence` | Dataset pivot claims come only from the definitions' flags, with no condition. |
 | `entity_paths.py:191` `_Links.usable` | `link_kinds: "stated"` only checks that a stated relationship exists. The claim filter then accepts **any** pivot, dataset pivots included. |
 | `entity_paths.py:228` `realisable` | Path search checks that some combination of pivots passes and doesn't record which. |
-| `src/data_ontology_graph/service/read.py:414` `_link_claims` | Dataset pivots are collapsed into deduplicated `multiplicities` and `match_existences` sets, losing which dataset gave which value, next to a separate `stated` block. |
+| `src/data_ontology_graph/service/read.py:476` `_link_claims` | Dataset pivots are collapsed into deduplicated `multiplicities` and `match_existences` sets, losing which dataset gave which value, next to a separate `stated` block. |
 | `src/data_ontology_graph/service/search.py:237–248, 305` | `display_name`, dataset and column `synonyms`, and `tags` are read only to build search entries and labels; elsewhere they are passed through in the `full` detail level (`service/views.py:52`). |
+| `src/data_ontology_graph/service/read.py:816–828` `_column_matches` | `get_dataset` `column_query` matches a column's `name`, `description`, `value_description` and `synonyms`. |
 | `src/data_ontology_graph/model/dataset.py:255–269` | Grain components are checked against definitions; no claim is derived from the grain. |
 | `src/data_ontology_graph/model/snapshot.py:67` | Column ordinals follow `(node_id, column name)`, not the order the author wrote. |
 
@@ -400,9 +402,30 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 - **Only stated links.** `get_entity_links` and `find_paths` use only stated links. Entities that
   merely share a dataset are not linked. They remain reachable physically through
   `get_dataset_edges` and `get_entity_definitions`, which are unchanged.
-- **Responses list links, not merged claims.** `get_entity_links` returns, for each related
-  entity, the links that pass the filters, each with its `entity_link_id`, `relation`, `condition`,
-  `labels`, claims and pivots (hydrated to `node_id`, definition IDs and columns).
+- **Responses list links, not merged claims.** `get_entity_links` groups the links that pass the
+  filters by related entity, in ID order. A group has the entity's `identity_id`, `name`,
+  `link_count` and its links, and is never split. A self group appears only when a stated self pair
+  exists.
+- **`get_entity_links` detail levels.** Discovery reads the neighbourhood at `standard`, and drill
+  down reads chosen entities at `full`:
+
+  | `detail` | Each link carries | Targets | Bound |
+  | --- | --- | --- | --- |
+  | `standard` (default) | `entity_link_id`, `relation`, reading, `condition`, `labels` and claims | Optional | The link threshold |
+  | `full` | Also its pivots, hydrated to `node_id`, definition IDs and columns | Required, at most 50 | None in the service; the client stashes a large response (`system_design/functional.md` 2.6.4) |
+
+  - The **link threshold** is a fixed server setting on the total number of links in a
+    `standard` response, each `L<n>` counted once, even when both readings of a self link pass.
+    It applies with or without targets, and the total it measures is the sum of the groups'
+    `link_count`s.
+  - Above it, a `standard` response lists every related entity as `[identity_id, link_count]`
+    with no links, and marks that it did so.
+  - No response leaves out a related entity: the method has no `limit` and no cursor.
+    `target_identity_ids` selects the entities to read in detail, and the `link_count`s let the
+    agent choose sets that fit the link threshold. An entity whose links alone exceed it is read
+    at `full`.
+  - `full` without `target_identity_ids` is invalid params.
+  - The response reports the number of related entities.
 - **Filters test each link's own claims, per reading** (4.1.1). When the endpoints differ, the
   start entity selects the reading. A self-pair link passes when either reading passes. Each listed
   link states the reading that passed, `forward` or `reverse`, with its labels, and a self-pair link
@@ -421,6 +444,10 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   dataset, a grain of column names, one description per column, one `expression` per definition,
   and no display name, synonyms or tags. `search` no longer indexes the removed fields, searches a
   definition's `expression`, and uses `qualified_name` as a dataset's label.
+- **`get_dataset` projection and filtering** keep their parameters. `standard` returns the
+  dataset's `description` in place of `descriptor.description`, and `full` no longer adds a
+  display name, synonyms or tags. `column_query` matches a column's `name` and `description`.
+  `column_count`, `entity_definition_count` and `filtered` are unchanged.
 
 ### 5.2 Removed
 
@@ -429,6 +456,9 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   the claim calculation for entity links (`step_multiplicity`, `step_match_existence`), and
   `link_kinds` with its entry in `relaxations`. The calculation for relationships between definitions of one entity
   (`graph-model.md` 3.2, 3.3) stays.
+- **`get_entity_links` paging:** `limit`, `cursor`, `truncated` and `next_cursor`, and the
+  per-entity `multiplicities`, `match_existences`, `dataset_count`, `common_dataset_count` and
+  `stated` fields.
 - **Restatement exclusion:** `exclude_restatements` and its entry in `relaxations`, with no
   replacement.
   - The rule removes duplicate routes that inference creates. Every pair of entities on one table
@@ -445,17 +475,23 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 
 ### 5.3 Phase 2 artifacts
 
-- `project_metadata/product/graph-navigation.md` (entity links, path and link filters, and the self
-  link "through two of its entity definitions on one dataset")
-- `project_metadata/product/object-search.md` (searchable names, synonyms and tags)
+- `project_metadata/product/graph-navigation.md` (entity links, path and link filters, the self
+  link "through two of its entity definitions on one dataset", and the entity link count and bounded
+  continuation)
+- `project_metadata/product/object-search.md` (searchable names, synonyms and tags, and the
+  `get_dataset` lookup)
+- `project_metadata/product/graph-api-skill.md` 3.2 (`get_dataset` and `get_entity_links` filters)
 - `project_metadata/system_design/functional.md` 2.3.1, 2.3.6, 2.3.7, 2.3.12, 2.4.4, 2.4.6, 2.4.8, 2.4.9;
   `non_functional.md` 1.5
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/model/derivation.py`
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
   `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/service/search.py`,
-  `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/`
-- `skills/query-graph-api/` (SKILL.md workflow steps that call these endpoints, and
-  `references/graph-api.md`)
+  `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/`; in `contracts.py`,
+  `EntityLinksRequest` and `DatasetDetail` (its `descriptor` field); in `read.py`,
+  `get_entity_links` and `_column_matches`
+- `skills/query-graph-api/` (SKILL.md workflow steps that call these endpoints, including the
+  grain and `value_description` check at `SKILL.md:51` and the `target_identity_ids` guidance at
+  `:79`, and `references/graph-api.md`)
 - Response fixtures (`tests/fixtures/*/responses.jsonl`) and the entity link and path tests
 
 ## 6. Phase 3: AKG schema
