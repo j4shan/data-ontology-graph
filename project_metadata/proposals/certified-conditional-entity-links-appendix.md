@@ -118,14 +118,15 @@ entity_relationships:
       definitions: [[emp_id], [manager_id]]
 ```
 
-- The `calendar_day`–`order` pair is the example in `graph-model.md` 3.11, and the committed fixture
-  states it with one claim set covering both descriptions: `many:many`, `[optional, always]`
+- The `calendar_day`–`order` pair is the example in `graph-model.md` 3.21, which details only the "is
+  shipped on" link. The committed fixture states the pair with one claim set covering both
+  descriptions: `many:many`, `[optional, always]`
   (`tests/fixtures/stated_relationships/catalog.yaml:24`). Each description alone is `1:many` (one
   day, many orders; each order on one day), but together an order relates to up to two days, so the
   combined multiplicity becomes `many:many` and the `1:many` claim of each is lost. Two links state
   each with its own claims.
-- The apple pair carries two links with different conditions. "Sold" is a condition on the
-  `basket` entity, not a separate entity.
+- The apple pair carries two links with different conditions. In this example, "sold" is expressed as
+  a condition on the link. An author could instead define a sold basket as a logical entity.
 - The two `calendar_day`–`order` links share `sales.fact_order`, which holds two `calendar_day`
   definitions. Their pivots say which column realizes which link: `order_date` for "placed on",
   `ship_date` for "shipped on".

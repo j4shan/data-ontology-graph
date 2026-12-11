@@ -114,8 +114,9 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
    link has a fixed set of fields, so it can be filtered, cited and validated, but the relation and
    condition are free text, so authors can capture realistic business meaning without a predicate
    language.
-5. **States are conditions, not entities.** A state such as "sold" is a condition on a link: `basket`
-   is the logical entity, and "the basket has been sold" is the condition.
+5. **A state can be a condition on a link or a logical entity of its own; the author chooses.** For
+   example, "the basket has been sold" can be a condition on a link to `basket`, or the author can
+   define a sold basket as a logical entity.
 6. **Discovery is semantic and belongs to the logical layer.** Agents find entities and links by
    their names, synonyms, descriptions and relation text. The dataset layer keeps only what is
    needed to reach the data, write SQL and check it.
