@@ -1,11 +1,13 @@
 # Appendix: certified, conditional entity links
 
-Evidence and examples for [`certified-conditional-entity-links.md`](certified-conditional-entity-links.md).
+Evidence and examples for the design set: the [overview](certified-conditional-entity-links.md) and
+its phase documents ([phase 1](certified-conditional-entity-links-phase1.md), [phase 2](certified-conditional-entity-links-phase2.md),
+[phase 3](certified-conditional-entity-links-phase3.md)).
 Each section supports the claims that reference it.
 
 ## A.1 A table that doesn't follow the logical rule
 
-Supports: problem 3 (design doc, section 1).
+Supports: problem 3 (overview, section 1).
 
 The logical rule is *an apple is contained in at most one basket once the basket is sold*.
 
@@ -65,7 +67,7 @@ source was used.
 
 ## A.3 Catalog shape
 
-Supports: problem 4; design doc 4.1 and 4.6. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
+Supports: problem 4; design 4.1 and 4.6. Field meanings are in 4.1. Endpoints are `identity_id`s (shortened
 here). `entity_link_id` is not authored; the build assigns 1–5 to these links in document order (4.3).
 
 ```yaml
@@ -140,7 +142,7 @@ entity_relationships:
 
 ## A.4 Applying a condition to a dataset
 
-Supports: design doc 4.2.
+Supports: design 4.2.
 
 | Condition | Dataset | What the agent applies |
 | --- | --- | --- |
@@ -156,7 +158,7 @@ instance on a history table, and other grain handling, stays with the agent in t
 
 ## A.5 `find_paths` result counts with several links per step
 
-Supports: design doc 5.1.
+Supports: design 5.1.
 
 Route A → B → C, with 3 links between A and B and 2 links between B and C.
 
@@ -169,11 +171,11 @@ Identifying results by ordered entities keeps `total`, `limit`, ranking and pagi
 
 ## A.6 Restatement exclusion
 
-Supports: design doc 5.4.
+Supports: design 5.4.
 
 ### A.6.1 What a restatement is
 
-In this section, "pivot" means today's inferred pivot (design doc 2.2), not a stated pivot (4.1.2).
+In this section, "pivot" means today's inferred pivot (overview 2.2), not a stated pivot (4.1.2).
 
 A path is drawn over logical entities, and today each step is realized on a dataset that holds a
 definition of both entities. A path *restates* a shorter one when two consecutive steps meet on the
@@ -285,7 +287,7 @@ employee–site link state the meaning, and the agent writes the self join to th
 
 ## A.7 The model in two layers
 
-Supports: design doc 4.1–4.4.
+Supports: design 4.1–4.4.
 
 ![Entity link model: logical layer above, dataset layer below](certified-conditional-entity-links-model.svg)
 
@@ -301,7 +303,7 @@ Supports: design doc 4.1–4.4.
 
 ## A.8 A dataset node before and after
 
-Supports: problem 5; design doc 4.3–4.5 and 4.7.
+Supports: problem 5; design 4.3–4.5 and 4.7.
 
 **Before.** The SCD Type 2 table of A.1, with every current field set. The comments mark what 4.5.1
 removes or merges.
