@@ -81,10 +81,12 @@ numbers are shared across the set, so a reference such as 5.2 always means one p
   definitions without a service bound and with no display name, synonyms or tags. `column_names`
   (rejecting whitespace-only entries), `column_query` (case-insensitive substring match on column
   `name` only, never `description`), and `identity_ids` keep their meaning. When `standard` exceeds
-  the threshold on `len(matched_columns) + len(matched_definitions)`, oversized sections collapse to
+  the threshold on `len(matched_columns) + len(matched_definitions)`, detail collapses to
   `column_summary` (column names in position order) and/or `entity_definition_summary`
-  (`[identity_id, dataset_columns]`), preserving full detail on a filtered section that individually
-  fits the threshold while the other section overflows.
+  (`[identity_id, dataset_columns]`): a section keeps full detail only when a filter was supplied
+  for it, it individually fits the threshold, and the other section does not also meet both
+  conditions; any unfiltered section collapses regardless of its own size, as do both sections when
+  both filtered sections individually fit while their combined total overflows.
 
 ### 5.2 Response bounds
 
@@ -112,7 +114,7 @@ Every method that lists a neighbourhood follows one set of rules (principle 9):
 | `get_entity_links` | Distinct `L<n>` links | `summary`: every related entity as `[identity_id, link_count]` in ascending ID order | `target_identity_ids`, at most 50 distinct | Adds reading-oriented `pivots` |
 | `get_dataset_edges` | Eligible directed edges | `summary`: every target logical entity as `[identity_id, entity_definition_count, dataset_count]` ordered by `(-definition_count, identity_id)` (including the source dataset when same-dataset edges alone overflow) | `target_identity_ids` (up to 50 distinct), or source `identity_id` with `from_dataset_columns` | Adds `accessor.properties`, `columns`, `entity_definitions`, and edge `annotation` |
 | `get_entity_definitions` | Qualifying definitions | `summary`: every qualifying dataset as `[node_id, definition_count]` in ascending `node_id` order (counting qualifying definitions on that dataset) | `target_identity_ids` (up to 50 distinct) to narrow; `get_dataset` on chosen `node_id`s | None: `get_dataset` gives the depth |
-| `get_dataset` | Matched columns + definitions | `column_summary` (column names) and/or `entity_definition_summary` (`[identity_id, dataset_columns]`), preserving full detail on a filtered section that fits `<= threshold` | `column_names`, `column_query`, `identity_ids` | Everything matched on the dataset `node_id` names |
+| `get_dataset` | Matched columns + definitions | `column_summary` (column names) and/or `entity_definition_summary` (`[identity_id, dataset_columns]`); keeps full detail only on a single filtered section that fits `<= threshold` | `column_names`, `column_query`, `identity_ids` | Everything matched on the dataset `node_id` names |
 
 `get_entity_definitions` lists datasets, not co-occurring entities, because a dataset that holds
 only the primary entity can't be selected through `target_identity_ids`. The aggregated views of
