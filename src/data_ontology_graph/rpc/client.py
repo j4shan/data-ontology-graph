@@ -35,25 +35,26 @@ _SUMMARY_SCALAR_KEYS = (
     "source_identity_id",
     "target_identity_id",
     "edge_id",
-    "view",
     "detail",
     "filtered",
-    "limit",
-    "dataset_threshold",
-    "fan_out_threshold",
+    "threshold",
+    "detail_omitted",
     "column_count",
     "entity_definition_count",
     "dataset_count",
     "primary_definition_count",
+    "qualifying_definition_count",
+    "edge_count",
     "fan_out_count",
-    "logical_entity_count",
+    "related_entity_count",
     "link_count",
+    "link_threshold",
+    "distinct_link_count",
+    "links_omitted",
     "total",
     "total_is_lower_bound",
     "tie_group_count",
-    "leg_counts",
     "truncated",
-    "next_cursor",
 )
 _SUMMARY_BLOCK_KEYS = ("filter_report", "relaxations")
 
@@ -143,20 +144,23 @@ def summarize_result(method: str, result: Any) -> dict[str, Any]:
         if key in result:
             summary[key] = result[key]
     if "groups" in result and isinstance(result["groups"], list):
-        summary["groups"] = [
-            {
-                "kind": group.get("kind"),
-                "subject_count": len(group.get("subject_rows") or ()),
-                "match_count": len(group.get("match_rows") or ()),
-                "truncated": group.get("truncated"),
-            }
-            for group in result["groups"]
-            if isinstance(group, dict)
-        ]
+        if result["groups"] and isinstance(result["groups"][0], dict) and "kind" in result["groups"][0]:
+            summary["groups"] = [
+                {
+                    "kind": group.get("kind"),
+                    "subject_count": len(group.get("subject_rows") or ()),
+                    "match_count": len(group.get("match_rows") or ()),
+                    "truncated": group.get("truncated"),
+                }
+                for group in result["groups"]
+                if isinstance(group, dict)
+            ]
+        else:
+            summary["returned_groups"] = len(result["groups"])
+    if "summary" in result and isinstance(result["summary"], list):
+        summary["returned_summary"] = len(result["summary"])
     if "results" in result and isinstance(result["results"], list):
         summary["returned_results"] = len(result["results"])
-    if "links" in result and isinstance(result["links"], list):
-        summary["returned_links"] = len(result["links"])
     if "datasets" in result:
         datasets = result["datasets"]
         if isinstance(datasets, dict) and "rows" in datasets:

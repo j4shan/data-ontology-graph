@@ -6,13 +6,13 @@ from pydantic import ValidationError
 from data_ontology_graph.model import derivation
 from data_ontology_graph.model.dataset import DatasetNode, DefinitionKey
 from data_ontology_graph.model.derivation import (
+    MembershipIndex,
     contained,
-    step_match_existence,
     derived_match_existence,
     derived_multiplicity,
-    MembershipIndex,
 )
 from data_ontology_graph.model.enums import MatchExistence, Multiplicity
+from data_ontology_graph.query.edge_discovery import discover_edges
 from testkit.builders import dataset_node, definition
 
 
@@ -72,14 +72,9 @@ def test_match_existence_derives_from_totality_and_containment(source, target, e
     assert derived_match_existence(source, target) == expected
 
 
-@pytest.mark.parametrize(("target", "expected"), [
-    (definition(total=False), MatchExistence.OPTIONAL),
-    (definition(conforms=True), MatchExistence.ALWAYS),
-    (definition(universe="complete"), MatchExistence.ALWAYS),
-    (definition(), MatchExistence.UNKNOWN),
-], ids=["not-total", "conforms", "complete-conforms-by-definition", "unassessed"])
-def test_an_entity_link_match_existence_derives_from_the_definition_reached(target, expected) -> None:
-    assert step_match_existence(target) == expected
+def test_entity_link_step_derivation_helpers_are_removed() -> None:
+    assert not hasattr(derivation, "step_multiplicity")
+    assert not hasattr(derivation, "step_match_existence")
 
 
 def test_a_complete_definition_cannot_be_declared_nonconforming() -> None:
@@ -179,23 +174,25 @@ def test_membership_id_resolution_handles_unescaped_delimiters() -> None:
     assert index.relationship(edge.edge_id) == edge
 
 
-@pytest.mark.parametrize("nodes", [
-    # columns ["x", "y"] and ["x+y"], each paired with b
-    [dataset_node("a", [definition(["x", "y"]), definition(["x+y"])]), dataset_node("b", [definition()])],
-    # (a, x:y)-(b, x:y) and (a:x, y)-(b:x, y), each on ["id"]
+@pytest.mark.parametrize(
+    "nodes",
     [
-        dataset_node("a", [definition(identity_id="x:y")]), dataset_node("b", [definition(identity_id="x:y")]),
-        dataset_node("a:x", [definition(identity_id="y")]), dataset_node("b:x", [definition(identity_id="y")]),
+        [dataset_node("a", [definition(["x", "y"]), definition(["x+y"])]), dataset_node("b", [definition()])],
+        [
+            dataset_node("a", [definition(identity_id="x:y")]),
+            dataset_node("b", [definition(identity_id="x:y")]),
+            dataset_node("a:x", [definition(identity_id="y")]),
+            dataset_node("b:x", [definition(identity_id="y")]),
+        ],
+        [
+            dataset_node("p", [definition(["id"]), definition(["id__dataset:q:device:k"])]),
+            dataset_node("q", [definition(["k__dataset:r:device:id"])]),
+            dataset_node("r", [definition(["id"])]),
+        ],
     ],
-    # a column holding the old pair separator and a dataset prefix
-    [
-        dataset_node("p", [definition(["id"]), definition(["id__dataset:q:device:k"])]),
-        dataset_node("q", [definition(["k__dataset:r:device:id"])]),
-        dataset_node("r", [definition(["id"])]),
-    ],
-], ids=["plus-in-column", "colon-in-ids", "separator-in-column"])
+    ids=["plus-in-column", "colon-in-ids", "separator-in-column"],
+)
 def test_free_text_names_never_make_two_relationships_share_an_id(nodes) -> None:
-    """IDs compose definition ordinals, so no name can make two pairs collide (system design 3.6)."""
     index = _index(nodes)
     pairs = [pair for keys in index.by_identity.values() for pair in combinations(keys, 2)]
     edge_ids = [index.edge_id(*pair) for pair in pairs]
@@ -203,21 +200,105 @@ def test_free_text_names_never_make_two_relationships_share_an_id(nodes) -> None
     assert [index.resolve(edge_id) for edge_id in edge_ids] == pairs
 
 
-def test_definition_ids_follow_ascending_key_order() -> None:
+def test_definition_ids_follow_node_id_then_yaml_order() -> None:
     index = _index([
         dataset_node("b", [definition(["k"])]),
         dataset_node("a", [definition(["z"]), definition(["y"], identity_id="account")]),
     ])
-    assert [index.definition_id(key) for key in sorted(index.definitions)] == ["D1", "D2", "D3"]
-    assert index.edge_id(*index.by_identity["device"]) == "D2-D3"
+    keys_in_order = [
+        DefinitionKey("dataset:a", "device", ("z",)),
+        DefinitionKey("dataset:a", "account", ("y",)),
+        DefinitionKey("dataset:b", "device", ("k",)),
+    ]
+    assert [index.definition_id(key) for key in keys_in_order] == ["D1", "D2", "D3"]
+    assert index.key_of_ordinal(1) == keys_in_order[0]
+    assert index.key_of_ordinal(2) == keys_in_order[1]
+    assert index.key_of_ordinal(3) == keys_in_order[2]
+    assert index.edge_id(*index.by_identity["device"]) == "D1-D3"
 
 
-@pytest.mark.parametrize("edge_id", [
-    "D3-D2", "D2-D2", "D02-D3", "D0-D2", "D2-D9", "D1-D2", "d2-d3", "D2_D3", "", "C2-C3",
-    "D2-D3\n", "D2-D" + "3" * 5000,
-])
+def test_same_dataset_self_join_preserves_yaml_ordinal_order() -> None:
+    node = dataset_node(
+        "link",
+        [
+            definition(["second_col"], unique=False, conforms=True),
+            definition(["first_col"], universe="complete", unique=True),
+        ],
+    )
+    index = _index([node])
+    first_key = DefinitionKey(node.node_id, "device", ("first_col",))
+    second_key = DefinitionKey(node.node_id, "device", ("second_col",))
+    assert index.definition_id(second_key) == "D1"
+    assert index.definition_id(first_key) == "D2"
+    assert index.key_of_ordinal(1) == second_key
+    assert index.key_of_ordinal(2) == first_key
+    relationship = index.pair(first_key, second_key)
+    assert relationship.edge_id == "D1-D2"
+    assert relationship.endpoint_a.dataset_columns == ["second_col"]
+    assert relationship.endpoint_b.dataset_columns == ["first_col"]
+    assert relationship.a_to_b.multiplicity == Multiplicity.MANY_TO_ONE
+    assert relationship.b_to_a.multiplicity == Multiplicity.ONE_TO_MANY
+
+
+def test_discover_edges_self_join_follows_yaml_ordinal_order() -> None:
+    employees = dataset_node(
+        "hr.employees",
+        [
+            definition(["manager_id"], identity_id="employee", unique=False, conforms=True),
+            definition(["emp_id"], identity_id="employee", universe="complete", unique=True),
+        ],
+    )
+    index = _index([employees])
+
+    discovery = discover_edges(index, employees.node_id, None, None, [])
+    groups = discovery.all_groups()
+
+    assert discovery.edge_count == 2
+    assert [group.source.dataset_columns for group in groups] == [["manager_id"], ["emp_id"]]
+    assert [group.edge_count for group in groups] == [1, 1]
+    assert [edge.edge_id for group in groups for edge in group.edges] == ["D1-D2", "D1-D2"]
+    assert [group.edges[0].target.dataset_columns for group in groups] == [
+        ["emp_id"],
+        ["manager_id"],
+    ]
+
+
+def test_discover_edges_includes_self_and_cross_dataset_edges_in_ordinal_order() -> None:
+    employees = dataset_node(
+        "hr.employees",
+        [
+            definition(["manager_id"], identity_id="employee", unique=False, conforms=True),
+            definition(["emp_id"], identity_id="employee", universe="complete", unique=True),
+        ],
+    )
+    payroll = dataset_node(
+        "hr.payroll",
+        [definition(["emp_id"], identity_id="employee", unique=False, conforms=True)],
+    )
+    index = _index([employees, payroll])
+    discovery = discover_edges(index, employees.node_id, None, None, [])
+    groups = discovery.all_groups()
+
+    assert discovery.edge_count == 4
+    assert [group.source.dataset_columns for group in groups] == [["manager_id"], ["emp_id"]]
+    assert [(e.target.node_id, e.target.dataset_columns, e.edge_id) for e in groups[0].edges] == [
+        (employees.node_id, ["emp_id"], "D1-D2"),
+        (payroll.node_id, ["emp_id"], "D1-D3"),
+    ]
+    assert [(e.target.node_id, e.target.dataset_columns, e.edge_id) for e in groups[1].edges] == [
+        (employees.node_id, ["manager_id"], "D1-D2"),
+        (payroll.node_id, ["emp_id"], "D2-D3"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "edge_id",
+    [
+        "D3-D1", "D1-D1", "D01-D3", "D0-D3", "D1-D9", "D1-D2", "d1-d3", "D1_D3", "", "C1-C3",
+        "D1-D3\n", "D1-D" + "3" * 5000,
+    ],
+)
 def test_ids_that_name_no_canonical_pair_resolve_to_nothing(edge_id: str) -> None:
-    # D1 is the account definition on a; D2 and D3 are device definitions.
     index = _index([
         dataset_node("b", [definition(["k"])]),
         dataset_node("a", [definition(["z"]), definition(["y"], identity_id="account")]),

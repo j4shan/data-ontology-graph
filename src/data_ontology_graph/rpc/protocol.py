@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from typing import Any, Callable
 from threading import Event
+from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError
 
+from data_ontology_graph.query.entity_paths import RequestCancelledError
 from data_ontology_graph.service.contracts import (
-    DatasetRequest,
     DatasetEdgesRequest,
+    DatasetRequest,
     EntityDefinitionsRequest,
     EntityLinksRequest,
-    PathsRequest,
+    FindConnectingSubgraphsRequest,
+    FindIndependentRoutesRequest,
+    FindPathsRequest,
     RelationshipRequest,
     SearchRequest,
 )
@@ -23,13 +26,14 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 RESOURCE_NOT_FOUND = -32004
+REQUEST_CANCELLED = -32008
 MAX_BATCH_SIZE = 50
 
 
 class JsonRpcDispatcher:
     def __init__(self, service: GraphReadService) -> None:
         self.service = service
-        self._methods: dict[str, Callable[[dict[str, Any]], Any]] = {
+        self._methods: dict[str, Callable[..., Any]] = {
             "graph.snapshot_info": self._snapshot_info,
             "graph.search": self._search,
             "graph.get_entity_definitions": self._get_entity_definitions,
@@ -38,10 +42,24 @@ class JsonRpcDispatcher:
             "graph.get_entity_links": self._get_entity_links,
             "graph.get_dataset_edges": self._get_dataset_edges,
             "graph.find_paths": self._find_paths,
+            "graph.find_independent_routes": self._find_independent_routes,
+            "graph.find_connecting_subgraphs": self._find_connecting_subgraphs,
         }
+        self._cancellable_methods = frozenset(
+            {
+                self._get_entity_definitions,
+                self._get_entity_links,
+                self._get_dataset_edges,
+                self._find_paths,
+                self._find_independent_routes,
+                self._find_connecting_subgraphs,
+            }
+        )
 
     def dispatch(
-        self, message: object, cancel_event: Event | None = None
+        self,
+        message: object,
+        cancel_event: Event | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]]:
         if isinstance(message, list):
             if not message:
@@ -72,7 +90,7 @@ class JsonRpcDispatcher:
             return error_response(request_id, METHOD_NOT_FOUND, "Method not found")
 
         try:
-            if method in (self._find_paths, self._get_entity_definitions):
+            if method in self._cancellable_methods:
                 result = _json_value(method(params, cancel_event))
             else:
                 result = _json_value(method(params))
@@ -91,6 +109,12 @@ class JsonRpcDispatcher:
             )
         except ValueError as error:
             response = error_response(request_id, INVALID_PARAMS, str(error))
+        except (RequestCancelledError, InterruptedError) as error:
+            response = error_response(
+                request_id,
+                REQUEST_CANCELLED,
+                str(error) or "Request cancelled",
+            )
         except Exception:
             response = error_response(request_id, INTERNAL_ERROR, "Internal error")
         else:
@@ -105,7 +129,9 @@ class JsonRpcDispatcher:
     def _search(self, params: dict[str, Any]) -> Any:
         return self.service.search(SearchRequest.model_validate(params))
 
-    def _get_entity_definitions(self, params: dict[str, Any], cancel_event: Event | None = None) -> Any:
+    def _get_entity_definitions(
+        self, params: dict[str, Any], cancel_event: Event | None = None
+    ) -> Any:
         request = EntityDefinitionsRequest.model_validate(params)
         return self.service.get_entity_definitions(**request.model_dump(), cancel_event=cancel_event)
 
@@ -122,20 +148,41 @@ class JsonRpcDispatcher:
     def _get_relationship(self, params: dict[str, Any]) -> Any:
         request = RelationshipRequest.model_validate(params)
         return self.service.get_relationship(
-            request.edge_id, request.from_node_id, request.response_format,
+            request.edge_id,
+            request.from_node_id,
+            request.response_format,
             request.from_dataset_columns,
         )
 
-    def _get_dataset_edges(self, params: dict[str, Any]) -> Any:
+    def _get_dataset_edges(
+        self, params: dict[str, Any], cancel_event: Event | None = None
+    ) -> Any:
         request = DatasetEdgesRequest.model_validate(params)
-        return self.service.get_dataset_edges(**request.model_dump())
+        return self.service.get_dataset_edges(**request.model_dump(), cancel_event=cancel_event)
+
+    def _get_entity_links(
+        self, params: dict[str, Any], cancel_event: Event | None = None
+    ) -> Any:
+        return self.service.get_entity_links(
+            EntityLinksRequest.model_validate(params), cancel_event
+        )
 
     def _find_paths(self, params: dict[str, Any], cancel_event: Event | None = None) -> Any:
-        return self.service.find_paths(PathsRequest.model_validate(params), cancel_event)
+        return self.service.find_paths(FindPathsRequest.model_validate(params), cancel_event)
 
-    def _get_entity_links(self, params: dict[str, Any]) -> Any:
-        return self.service.get_entity_links(EntityLinksRequest.model_validate(params))
+    def _find_independent_routes(
+        self, params: dict[str, Any], cancel_event: Event | None = None
+    ) -> Any:
+        return self.service.find_independent_routes(
+            FindIndependentRoutesRequest.model_validate(params), cancel_event
+        )
 
+    def _find_connecting_subgraphs(
+        self, params: dict[str, Any], cancel_event: Event | None = None
+    ) -> Any:
+        return self.service.find_connecting_subgraphs(
+            FindConnectingSubgraphsRequest.model_validate(params), cancel_event
+        )
 
 
 def error_response(

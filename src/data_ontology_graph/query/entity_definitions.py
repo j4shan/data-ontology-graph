@@ -1,56 +1,51 @@
-"""Entity-definition discovery over memberships, without relationship derivation."""
+"""Entity-definition discovery over membership ordinals (system design 2.3.5)."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-from heapq import nsmallest
 
-from data_ontology_graph.model.dataset import DefinitionKey
 from data_ontology_graph.model.derivation import MembershipIndex
 from data_ontology_graph.model.enums import EntityUniverse
+
+
+def _noop() -> None:
+    return None
 
 
 @dataclass
 class EntityDefinitionDiscovery:
     memberships: MembershipIndex
     identity_id: str
-    primary_by_dataset: dict[str, list[DefinitionKey]]
+    target_identity_ids: tuple[str, ...]
+    primary_by_dataset: dict[str, list[int]]
+    qualifying_by_dataset: dict[str, list[int]]
     node_ids: list[str]
+
+    @property
+    def dataset_count(self) -> int:
+        return len(self.node_ids)
 
     @property
     def primary_definition_count(self) -> int:
         return sum(len(self.primary_by_dataset[node_id]) for node_id in self.node_ids)
 
-    def histogram(self, check_cancelled: Callable[[], None]) -> tuple[list[dict], int]:
-        definitions: Counter[str] = Counter()
-        datasets: Counter[str] = Counter()
+    @property
+    def qualifying_definition_count(self) -> int:
+        return sum(len(self.qualifying_by_dataset[node_id]) for node_id in self.node_ids)
+
+    def summary(self) -> list[tuple[str, int]]:
+        """Every qualifying dataset as ``(node_id, definition_count)`` in ascending ``node_id`` order."""
+        return [
+            (node_id, len(self.qualifying_by_dataset[node_id]))
+            for node_id in self.node_ids
+        ]
+
+    def all_ordinals(self, check_cancelled: Callable[[], None] = _noop) -> list[int]:
+        """All qualifying definition ordinals in ascending ``D<n>`` order."""
+        selected: list[int] = []
         for node_id in self.node_ids:
             check_cancelled()
-            identities = []
-            for definition in self.memberships.nodes[node_id].entity_definitions:
-                check_cancelled()
-                if definition.identity_id != self.identity_id:
-                    identities.append(definition.identity_id)
-            definitions.update(identities)
-            datasets.update(set(identities))
-        top = nsmallest(20, definitions, key=lambda identity: (-definitions[identity], identity))
-        return [
-            {"identity_id": identity, "entity_definition_count": definitions[identity],
-             "dataset_count": datasets[identity]}
-            for identity in top
-        ], len(definitions)
-
-    def page_definitions(
-        self, node_ids: list[str], targets: list[str], check_cancelled: Callable[[], None],
-    ) -> list[DefinitionKey]:
-        target_entities = set(targets) - {self.identity_id}
-        selected = []
-        for node_id in node_ids:
-            primary = set(self.primary_by_dataset[node_id])
-            for key in self.memberships.definition_keys(node_id):
-                check_cancelled()
-                if key in primary or key.identity_id in target_entities:
-                    selected.append(key)
+            selected.extend(self.qualifying_by_dataset[node_id])
         return selected
 
 
@@ -59,23 +54,48 @@ def discover_entity_definitions(
     identity_id: str,
     entity_universe: list[EntityUniverse] | None,
     target_identity_ids: list[str],
-    check_cancelled: Callable[[], None],
+    check_cancelled: Callable[[], None] = _noop,
 ) -> EntityDefinitionDiscovery:
     universes = set(entity_universe) if entity_universe is not None else None
-    primary: dict[str, list[DefinitionKey]] = defaultdict(list)
-    for key in memberships.by_identity.get(identity_id, ()):
+    primary: dict[str, list[int]] = defaultdict(list)
+    for ord_ in memberships.by_identity_ordinals.get(identity_id, ()):
         check_cancelled()
-        if universes is None or memberships.definitions[key].entity_universe in universes:
-            primary[key.node_id].append(key)
+        defn = memberships.definition_by_ordinal(ord_)
+        if universes is None or defn.entity_universe in universes:
+            primary[memberships.node_id_by_ordinal(ord_)].append(ord_)
+
     selected = set(primary)
-    # Start with shorter postings; every identity is considered at most once.
-    for target in sorted(target_identity_ids, key=lambda entity: len(memberships.by_identity.get(entity, ()))):
+    for target in sorted(
+        target_identity_ids,
+        key=lambda entity: len(memberships.by_identity_ordinals.get(entity, ())),
+    ):
         if not selected:
             break
-        matching = set()
-        for key in memberships.by_identity.get(target, ()):
+        matching: set[str] = set()
+        for ord_ in memberships.by_identity_ordinals.get(target, ()):
             check_cancelled()
-            if key.node_id in selected:
-                matching.add(key.node_id)
+            node_id = memberships.node_id_by_ordinal(ord_)
+            if node_id in selected:
+                matching.add(node_id)
         selected.intersection_update(matching)
-    return EntityDefinitionDiscovery(memberships, identity_id, dict(primary), sorted(selected))
+
+    node_ids = sorted(selected)
+    target_entities = set(target_identity_ids) - {identity_id}
+    qualifying_by_dataset: dict[str, list[int]] = {}
+    for node_id in node_ids:
+        check_cancelled()
+        primary_set = set(primary[node_id])
+        qualifying: list[int] = []
+        for ord_ in memberships.node_ordinals(node_id):
+            if ord_ in primary_set or memberships.definition_by_ordinal(ord_).identity_id in target_entities:
+                qualifying.append(ord_)
+        qualifying_by_dataset[node_id] = qualifying
+
+    return EntityDefinitionDiscovery(
+        memberships=memberships,
+        identity_id=identity_id,
+        target_identity_ids=tuple(target_identity_ids),
+        primary_by_dataset=dict(primary),
+        qualifying_by_dataset=qualifying_by_dataset,
+        node_ids=node_ids,
+    )

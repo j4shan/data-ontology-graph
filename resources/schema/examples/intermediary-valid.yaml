@@ -5,18 +5,15 @@ logical_identities:
     description: Unknown
 entity_relationships:
   - endpoints: [customer_identity, customer_identity]
-    multiplicity: unknown
-    match_existence: [optional, optional]
-    descriptions:
-      - A customer may refer another customer.
+    links:
+      - relation: refers
+        labels: [referring customer, referred customer]
+        multiplicity: unknown
+        match_existence: [optional, optional]
 nodes:
   - node_id: dataset_a
-    descriptor:
-      qualified_name: example.main.dataset_a
-      display_name: Dataset A
-      description: Customer identity source
-      synonyms: [customer source]
-      tags: [customer]
+    qualified_name: example.main.dataset_a
+    description: Customer identity source
     accessor:
       kind: sqlite
       endpoint: /srv/sqlite/example.sqlite
@@ -25,9 +22,7 @@ nodes:
         schema: main
         object: dataset_a
     grain:
-      components:
-        - identity_id: customer_identity
-          dataset_columns: [c1, c2, c3]
+      columns: [c1, c2, c3]
     columns:
       - name: c1
       - name: c2
@@ -36,18 +31,13 @@ nodes:
     entity_definitions:
       - identity_id: customer_identity
         dataset_columns: [c1, c2, c3]
+        expression: "[c1, xxhash64(c2, c3)] (Spark SQL)"
         entity_universe: partial
         unique: true
         total: unknown
         conforms: true
-        entity_expression:
-          - "[c1, xxhash64(c2, c3)]"
-        entity_metadata:
-          expression_context: Spark SQL
   - node_id: dataset_b
-    descriptor:
-      qualified_name: s3://example/dataset-b/
-      display_name: Dataset B
+    qualified_name: s3://example/dataset-b/
     accessor:
       kind: s3
       endpoint: s3://example/dataset-b/
@@ -64,5 +54,3 @@ nodes:
         unique: true
         total: true
         conforms: true
-        entity_expression:
-          - "[d1, d2]"

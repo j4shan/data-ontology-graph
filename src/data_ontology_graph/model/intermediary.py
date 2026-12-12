@@ -1,20 +1,35 @@
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from data_ontology_graph.model.claims import ClaimModel
 from data_ontology_graph.model.dataset import (
+    COLUMNS_DESCRIPTION,
+    CONFORMS_DESCRIPTION,
+    DATASET_COLUMNS_DESCRIPTION,
+    ENTITY_DEFINITIONS_DESCRIPTION,
+    ENTITY_UNIVERSE_DESCRIPTION,
+    EXPRESSION_DESCRIPTION,
+    GRAIN_DESCRIPTION,
+    IDENTITY_ID_DESCRIPTION,
+    NODE_DESCRIPTION,
+    NODE_ID_DESCRIPTION,
+    QUALIFIED_NAME_DESCRIPTION,
+    TOTAL_DESCRIPTION,
+    UNIQUE_DESCRIPTION,
     ColumnMetadata,
     DatasetAccessor,
-    DatasetDescriptor,
     DatasetGrain,
     DatasetNode,
     EntityDefinition,
-    duplicate_accessor_messages,
+    duplicate_accessor_entries,
+    validate_node_invariants,
 )
 from data_ontology_graph.model.entity_relationship import (
     EntityRelationship,
-    duplicate_pair_messages,
+    duplicate_pair_errors,
+    pivot_reference_errors,
 )
 from data_ontology_graph.model.enums import EntityUniverse, Unknown
 
@@ -22,8 +37,8 @@ from data_ontology_graph.model.enums import EntityUniverse, Unknown
 class LogicalIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    identity_id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
+    identity_id: str = Field(min_length=1, pattern=r"\S")
+    name: str = Field(min_length=1, pattern=r"\S")
     description: str = ""
     synonyms: list[str] = Field(default_factory=list)
 
@@ -31,7 +46,7 @@ class LogicalIdentity(BaseModel):
 class LogicalIdentityDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1)
+    name: str = Field(min_length=1, pattern=r"\S")
     description: str = ""
     synonyms: list[str] = Field(default_factory=list)
 
@@ -93,55 +108,28 @@ class IntermediaryDirectoryManifest(BaseModel):
 class IntermediaryEntityDefinition(ClaimModel):
     claim_fields: ClassVar[tuple[str, ...]] = EntityDefinition.claim_fields
 
-    identity_id: str = Field(min_length=1)
-    dataset_columns: list[str] = Field(min_length=1)
-    entity_universe: EntityUniverse
-    unique: bool | Unknown = Field(
-        description=(
-            "Whether an instance of the logical entity appears in at most one record of the dataset. "
-            "Records with a null key hold no instance."
-        )
-    )
-    total: bool | Unknown = Field(description="Whether every record has a non-null key.")
-    conforms: bool | Unknown = Field(
-        description=(
-            "Whether every non-null key value belongs to the logical entity's population, with no "
-            "orphan values. A complete definition conforms by definition."
-        )
-    )
-    entity_expression: list[str] = Field(default_factory=list)
-    entity_metadata: dict[str, Any] = Field(default_factory=dict)
-    description: str = Field(
-        default="",
-        description=(
-            "What this realization identifies in its dataset, such as the role it plays. Write it "
-            "when the key is composite or transformed, or when its column description does not "
-            "say the role; a single unmodified column otherwise lends its column description."
-        ),
-    )
+    identity_id: str = Field(min_length=1, description=IDENTITY_ID_DESCRIPTION)
+    dataset_columns: list[str] = Field(min_length=1, description=DATASET_COLUMNS_DESCRIPTION)
+    expression: str | None = Field(default=None, pattern=r"\S", description=EXPRESSION_DESCRIPTION)
+    entity_universe: EntityUniverse = Field(description=ENTITY_UNIVERSE_DESCRIPTION)
+    unique: bool | Unknown = Field(description=UNIQUE_DESCRIPTION)
+    total: bool | Unknown = Field(description=TOTAL_DESCRIPTION)
+    conforms: bool | Unknown = Field(description=CONFORMS_DESCRIPTION)
 
     @field_validator("dataset_columns")
     @classmethod
-    def dataset_columns_must_be_canonical(cls, value: list[str]) -> list[str]:
-        return EntityDefinition.dataset_columns_must_be_canonical(value)
+    def dataset_columns_must_be_valid_set(cls, value: list[str]) -> list[str]:
+        return EntityDefinition.dataset_columns_must_be_valid_set(value)
 
     @field_validator("identity_id")
     @classmethod
     def identity_id_must_be_nonempty(cls, value: str) -> str:
         return EntityDefinition.identity_id_must_be_nonempty(value)
 
-    @field_validator("entity_expression")
-    @classmethod
-    def expressions_must_be_nonempty(cls, value: list[str]) -> list[str]:
-        return EntityDefinition.expressions_must_be_nonempty(value)
-
     @model_validator(mode="after")
     def complete_must_conform(self) -> "IntermediaryEntityDefinition":
         EntityDefinition.complete_must_conform(self)
         return self
-
-    def key(self, node_id: str) -> tuple[str, str, tuple[str, ...]]:
-        return (node_id, self.identity_id, tuple(self.dataset_columns))
 
     def to_runtime(self) -> EntityDefinition:
         return EntityDefinition.model_validate(self.model_dump())
@@ -150,59 +138,26 @@ class IntermediaryEntityDefinition(ClaimModel):
 class IntermediaryNode(ClaimModel):
     claim_fields: ClassVar[tuple[str, ...]] = DatasetNode.claim_fields
 
-    node_id: str = Field(
-        min_length=1,
-        description=(
-            "Stable dataset identity chosen by the contributor and unique in the graph. It "
-            "does not depend on accessor content; keep it while the accessor leads to the "
-            "same data."
-        ),
-    )
-    descriptor: DatasetDescriptor
+    node_id: str = Field(min_length=1, pattern=r"\S", description=NODE_ID_DESCRIPTION)
+    qualified_name: str = Field(min_length=1, pattern=r"\S", description=QUALIFIED_NAME_DESCRIPTION)
+    description: str = Field(default="", description=NODE_DESCRIPTION)
     accessor: DatasetAccessor
-    grain: DatasetGrain | Unknown
-    columns: list[ColumnMetadata] = Field(min_length=1)
-    entity_definitions: list[IntermediaryEntityDefinition] = Field(default_factory=list)
+    grain: DatasetGrain | Unknown = Field(description=GRAIN_DESCRIPTION)
+    columns: list[ColumnMetadata] = Field(min_length=1, description=COLUMNS_DESCRIPTION)
+    entity_definitions: list[IntermediaryEntityDefinition] = Field(
+        default_factory=list, description=ENTITY_DEFINITIONS_DESCRIPTION
+    )
 
     @model_validator(mode="after")
     def validate_intermediary_properties(self) -> "IntermediaryNode":
-        names = [column.name for column in self.columns]
-        if len(names) != len(set(names)):
-            raise ValueError("column names within a node must be unique")
-        inventory = set(names)
-        definition_keys: set[tuple[str, tuple[str, ...]]] = set()
-        for definition in self.entity_definitions:
-            missing = [column for column in definition.dataset_columns if column not in inventory]
-            if missing:
-                raise ValueError(
-                    f"entity definition {definition.identity_id!r} uses missing columns: {missing}"
-                )
-            key = (definition.identity_id, tuple(definition.dataset_columns))
-            if key in definition_keys:
-                raise ValueError(
-                    "entity definitions must be unique by identity_id and dataset_columns"
-                )
-            definition_keys.add(key)
-        if isinstance(self.grain, DatasetGrain):
-            for component in self.grain.components:
-                missing = [
-                    column for column in component.dataset_columns if column not in inventory
-                ]
-                if missing:
-                    raise ValueError(f"grain uses missing columns: {missing}")
-                if component.identity_id is not None:
-                    key = (component.identity_id, tuple(component.dataset_columns))
-                    if key not in definition_keys:
-                        raise ValueError(
-                            "grain component does not resolve to an entity definition: "
-                            f"{component.identity_id!r}, {component.dataset_columns!r}"
-                        )
+        validate_node_invariants(self.columns, self.entity_definitions, self.grain)
         return self
 
     def to_runtime(self) -> DatasetNode:
         return DatasetNode(
             node_id=self.node_id,
-            descriptor=self.descriptor,
+            qualified_name=self.qualified_name,
+            description=self.description,
             accessor=self.accessor,
             grain=self.grain,
             columns=self.columns,
@@ -214,7 +169,9 @@ class IntermediaryDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal["1"]
-    logical_identities: dict[str, LogicalIdentityDefinition] = Field(min_length=1, title="Logical Entities")
+    logical_identities: dict[str, LogicalIdentityDefinition] = Field(
+        min_length=1, title="Logical Entities"
+    )
     nodes: list[IntermediaryNode] = Field(min_length=1)
     entity_relationships: list[EntityRelationship] = Field(
         default_factory=list,
@@ -224,38 +181,89 @@ class IntermediaryDefinition(BaseModel):
 
     @model_validator(mode="after")
     def validate_registry_and_references(self) -> "IntermediaryDefinition":
-        empty_identity_ids = [key for key in self.logical_identities if not key.strip()]
-        if empty_identity_ids:
-            raise ValueError("logical entity registry keys must not be blank")
-        node_ids = [node.node_id for node in self.nodes]
-        if len(node_ids) != len(set(node_ids)):
-            raise ValueError("node_id values must be unique")
-        duplicates = duplicate_accessor_messages(self.nodes)
-        if duplicates:
-            raise ValueError("; ".join(duplicates))
+        errors: list[InitErrorDetails] = []
+        for key in self.logical_identities:
+            if not key.strip():
+                errors.append(
+                    InitErrorDetails(
+                        type=PydanticCustomError(
+                            "blank_identity_id",
+                            "logical entity registry keys must not be blank",
+                        ),
+                        loc=("logical_identities", key),
+                        input=key,
+                    )
+                )
+
+        seen_nodes: set[str] = set()
+        for node_idx, node in enumerate(self.nodes):
+            if node.node_id in seen_nodes:
+                errors.append(
+                    InitErrorDetails(
+                        type=PydanticCustomError(
+                            "duplicate_node_id",
+                            f"node_id values must be unique: {node.node_id!r}",
+                        ),
+                        loc=("nodes", node_idx, "node_id"),
+                        input=node.node_id,
+                    )
+                )
+            seen_nodes.add(node.node_id)
+
+        for node_idx, message in duplicate_accessor_entries(self.nodes):
+            errors.append(
+                InitErrorDetails(
+                    type=PydanticCustomError("duplicate_accessor", message),
+                    loc=("nodes", node_idx, "accessor"),
+                    input=self.nodes[node_idx].accessor.model_dump(mode="json"),
+                )
+            )
 
         known_identities = set(self.logical_identities)
-        for node in self.nodes:
-            for definition in node.entity_definitions:
+        for node_idx, node in enumerate(self.nodes):
+            for def_idx, definition in enumerate(node.entity_definitions):
                 if definition.identity_id not in known_identities:
-                    raise ValueError(
-                        f"node {node.node_id!r} references unknown logical entity "
-                        f"{definition.identity_id!r}"
+                    errors.append(
+                        InitErrorDetails(
+                            type=PydanticCustomError(
+                                "unknown_logical_entity",
+                                f"node {node.node_id!r} references unknown logical entity "
+                                f"{definition.identity_id!r}",
+                            ),
+                            loc=("nodes", node_idx, "entity_definitions", def_idx, "identity_id"),
+                            input=definition.identity_id,
+                        )
                     )
-        for relationship in self.entity_relationships:
+
+        for rel_idx, relationship in enumerate(self.entity_relationships):
             unknown = sorted(set(relationship.endpoints) - known_identities)
             if unknown:
-                raise ValueError(
-                    f"cross-entity relationship {list(relationship.endpoints)} references unknown "
-                    f"logical entities {unknown}"
+                errors.append(
+                    InitErrorDetails(
+                        type=PydanticCustomError(
+                            "unknown_logical_entity",
+                            f"cross-entity relationship {list(relationship.endpoints)} references "
+                            f"unknown logical entities {unknown}",
+                        ),
+                        loc=("entity_relationships", rel_idx, "endpoints"),
+                        input=list(relationship.endpoints),
+                    )
                 )
-        duplicates = duplicate_pair_messages(self.entity_relationships)
-        if duplicates:
-            raise ValueError("; ".join(duplicates))
+
+        errors.extend(duplicate_pair_errors(self.entity_relationships))
+        errors.extend(
+            pivot_reference_errors(
+                self.entity_relationships,
+                {node.node_id: node for node in self.nodes},
+            )
+        )
+        if errors:
+            raise ValidationError.from_exception_data(self.__class__.__name__, errors)
         return self
 
     def runtime_entity_relationships(self) -> list[EntityRelationship]:
-        return sorted(self.entity_relationships, key=lambda relationship: relationship.endpoints)
+        """Preserve YAML document order so ``L<n>`` ordinals match document order."""
+        return [relationship.model_copy(deep=True) for relationship in self.entity_relationships]
 
     def runtime_identities(self) -> list[LogicalIdentity]:
         return [

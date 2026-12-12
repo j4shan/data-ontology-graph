@@ -1,8 +1,5 @@
 """Read graph responses as records in tests."""
 
-from data_ontology_graph.service.tables import to_records
-from data_ontology_graph.service.views import split_edge_label
-
 
 def first_relationship(snapshot):
     """The relationship of the first two entity definitions of the first related logical entity."""
@@ -13,6 +10,8 @@ def first_relationship(snapshot):
 
 def decode(fields, array, identity_id=None):
     """A directed-edge array as a record keyed by ``fields``, with its two entity definitions."""
+    from data_ontology_graph.service.views import split_edge_label
+
     record = dict(zip(fields, array))
     (from_node_id, from_columns), (to_node_id, to_columns) = split_edge_label(record["edge"])
     record.update(from_node_id=from_node_id, from_dataset_columns=from_columns,
@@ -27,6 +26,8 @@ def _dump(response):
 
 
 def by_id(collection, key):
+    from data_ontology_graph.service.tables import to_records
+
     return {record[key]: record for record in to_records(collection)}
 
 

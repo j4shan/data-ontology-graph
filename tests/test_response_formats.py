@@ -1,29 +1,31 @@
-"""Table and records formats carry the same content (system design 2.4).
+"""Table and records formats carry the same content (system design 2.4)."""
 
-A table is ``{"header": [...], "rows": [[...]]}``; the records format writes the same values as
-one object per row. Navigation responses nest a dataset's directed edges in the dataset record,
-while the table format lists them as top-level ``edge_groups`` tagged with the ``node_id``.
-"""
 import pytest
 
 from data_ontology_graph.service.tables import to_records, to_table
 from testkit import ACCOUNT, LOAN_ACCOUNT, service_of
-from testkit.builders import EMPLOYEE, SEED, TENANT, WAREHOUSE, fanout_service, with_roles
+from testkit.builders import EMPLOYEE, TENANT, WAREHOUSE, with_roles
 from testkit.rpc import dispatch
 
 NESTED = ("edge_groups", "columns", "entity_definitions")
 
 CASES = {
-    "get_dataset_edges-aggregated": (fanout_service, "graph.get_dataset_edges", {"node_id": SEED, "identity_id": TENANT}),
-    "get_dataset_edges-detailed": (service_of, "graph.get_dataset_edges", {"node_id": ACCOUNT, "detail": "full"}),
-    "get_entity_definitions-aggregated": (with_roles, "graph.get_entity_definitions",
-                                          {"identity_id": TENANT, "view": "aggregated",
-                                           "target_identity_ids": [EMPLOYEE, WAREHOUSE]}),
-    "get_entity_definitions-detailed": (with_roles, "graph.get_entity_definitions",
-                                        {"identity_id": TENANT, "view": "detailed", "limit": 100,
-                                         "target_identity_ids": [EMPLOYEE, WAREHOUSE]}),
-    "get_relationship": (service_of, "graph.get_relationship",
-                         {"edge_id": LOAN_ACCOUNT, "from_node_id": ACCOUNT}),
+    "get_dataset_edges-standard": (service_of, "graph.get_dataset_edges", {"node_id": ACCOUNT}),
+    "get_dataset_edges-full": (
+        service_of,
+        "graph.get_dataset_edges",
+        {"node_id": ACCOUNT, "detail": "full", "target_identity_ids": ["loan_identity"]},
+    ),
+    "get_entity_definitions-detailed": (
+        with_roles,
+        "graph.get_entity_definitions",
+        {"identity_id": TENANT, "target_identity_ids": [EMPLOYEE, WAREHOUSE]},
+    ),
+    "get_relationship": (
+        service_of,
+        "graph.get_relationship",
+        {"edge_id": LOAN_ACCOUNT, "from_node_id": ACCOUNT},
+    ),
 }
 
 
@@ -32,9 +34,11 @@ def _is_table(value) -> bool:
 
 
 def _nested(records: dict, key: str) -> list[dict]:
-    """A collection the records format nests in each dataset, tagged with the dataset's node_id."""
-    return [{"node_id": record["node_id"], **item}
-            for record in records["datasets"] for item in record.get(key) or ()]
+    return [
+        {"node_id": record["node_id"], **item}
+        for record in records["datasets"]
+        for item in record.get(key) or ()
+    ]
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -44,7 +48,6 @@ def test_table_and_records_formats_carry_the_same_content(case: str) -> None:
     table = dispatch(service, method, params | {"response_format": "table"})["result"]
     records = dispatch(service, method, params | {"response_format": "records"})["result"]
 
-    # Only the collections that records nest in their datasets leave the top level.
     assert set(records) <= set(table) and set(table) - set(records) <= set(NESTED)
     assert any(_is_table(value) for value in table.values()), "the case compares no table"
     for key, value in table.items():
