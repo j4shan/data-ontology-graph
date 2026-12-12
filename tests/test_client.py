@@ -215,14 +215,14 @@ def test_batch_cli_preserves_order_and_isolates_item_errors(graph_transport, cap
     assert items[0]["result"]["api_version"] == "1"
     assert items[1]["error"]["code"] == -32004
     assert items[2]["result"]["node_id"] == LOAN
-    assert items[2]["result"]["filtered"] is True
-    assert "columns" not in items[2]["result"]
+    assert items[2]["result"]["filtered"] is False
+    assert items[2]["result"]["columns"]
 
 
 def test_batch_cli_reads_stdin_when_dash_supplied(graph_transport, monkeypatch, capsys) -> None:
     batch_json = json.dumps([
         {"method": "snapshot_info"},
-        {"method": "get_dataset", "params": {"node_id": LOAN, "detail": "essential"}},
+        {"method": "get_dataset", "params": {"node_id": LOAN, "detail": "standard"}},
     ])
     monkeypatch.setattr(sys, "stdin", io.StringIO(batch_json))
     assert client.main(["batch", "-", "--inline"]) == 0

@@ -1,8 +1,9 @@
-"""Detail levels and caller-added fields for navigation responses (system design 2.4.6-2.4.8).
+"""Detail levels and caller-added fields for dataset navigation responses (system design 2.4.6–2.4.8).
 
 A dataset or entity-definition field name is a dotted path into a record. A directed edge is an
 array whose positions the response's ``edge_fields`` header names. Basic fields are always
-present; a detail level adds its fields, and a caller may add more by naming them per object.
+present; a detail level (``standard`` or ``full``) adds its fields, and a caller may add more by
+naming them per object.
 """
 
 from __future__ import annotations
@@ -12,19 +13,35 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Detail = Literal["essential", "standard", "full"]
+Detail = Literal["standard", "full"]
 FieldObject = Literal["dataset", "edge", "entity_definition"]
 
 DATASET_FIELDS = (
-    "node_id", "qualified_name", "distance", "edge_count", "accessor.kind", "accessor.endpoint",
-    "accessor.labels", "grain",
-    "descriptor.description", "unknown_fields", "descriptor.display_name", "descriptor.synonyms",
-    "descriptor.tags",
-    "accessor.properties", "columns", "entity_definitions",
+    "node_id",
+    "qualified_name",
+    "distance",
+    "edge_count",
+    "description",
+    "accessor.kind",
+    "accessor.endpoint",
+    "accessor.labels",
+    "accessor.properties",
+    "grain",
+    "unknown_fields",
+    "columns",
+    "entity_definitions",
 )
 EDGE_FIELDS = (
-    "edge", "identity_id", "multiplicity", "match_existence", "reverse_multiplicity", "reverse_match_existence",
-    "from_description", "to_description", "annotation", "edge_id",
+    "edge",
+    "identity_id",
+    "multiplicity",
+    "match_existence",
+    "reverse_multiplicity",
+    "reverse_match_existence",
+    "from_description",
+    "to_description",
+    "annotation",
+    "edge_id",
 )
 """Directed-edge array positions in order; ``edge_id`` is always last.
 
@@ -33,11 +50,17 @@ EDGE_FIELDS = (
 RESPONSE_ONLY = ("distance", "edge_count")
 """Dataset fields that describe a navigation response, not the dataset."""
 DEFINITION_FIELDS = (
-    "id", "identity_id", "dataset_columns", "entity_universe", "unique", "total", "conforms",
-    "entity_expression", "entity_metadata", "description", "effective_description",
-    "description_source", "unknown_fields",
+    "id",
+    "identity_id",
+    "dataset_columns",
+    "expression",
+    "entity_universe",
+    "unique",
+    "total",
+    "conforms",
+    "unknown_fields",
 )
-COLUMN_FIELDS = ("id", "name", "description", "value_description", "synonyms")
+COLUMN_FIELDS = ("id", "name", "description")
 
 _BASIC = {
     "dataset": ("node_id", "qualified_name"),
@@ -46,26 +69,36 @@ _BASIC = {
 }
 _LEVELS: dict[str, dict[Detail, tuple[str, ...]]] = {
     "dataset": {
-        "essential": ("distance", "edge_count", "accessor.kind"),
-        "standard": ("accessor.endpoint", "accessor.labels", "grain", "descriptor.description",
-                     "unknown_fields"),
-        "full": ("descriptor.display_name", "descriptor.synonyms", "descriptor.tags",
-                 "accessor.properties", "columns", "entity_definitions"),
+        "standard": (
+            "distance",
+            "edge_count",
+            "description",
+            "accessor.kind",
+            "accessor.endpoint",
+            "accessor.labels",
+            "grain",
+            "unknown_fields",
+        ),
+        "full": ("accessor.properties", "columns", "entity_definitions"),
     },
     "edge": {
-        "essential": ("multiplicity", "match_existence"),
-        "standard": ("reverse_multiplicity", "reverse_match_existence", "from_description",
-                     "to_description"),
+        "standard": (
+            "multiplicity",
+            "match_existence",
+            "reverse_multiplicity",
+            "reverse_match_existence",
+            "from_description",
+            "to_description",
+        ),
         "full": ("annotation",),
     },
     "entity_definition": {
-        "essential": (),
         "standard": (),
         "full": DEFINITION_FIELDS,
     },
 }
 _CATALOG = {"dataset": DATASET_FIELDS, "edge": EDGE_FIELDS, "entity_definition": DEFINITION_FIELDS}
-_ORDER: tuple[Detail, ...] = ("essential", "standard", "full")
+_ORDER: tuple[Detail, ...] = ("standard", "full")
 
 _QUOTED = (",", "[", "]", '"', "->")
 
@@ -101,8 +134,10 @@ def split_edge_label(label: str) -> tuple[tuple[str, list[str]], tuple[str, list
             if label.startswith('"', index):
                 name, index = decoder.raw_decode(label, index)
             else:
-                stop = min((i for i in (label.find(",", index), label.find("]", index)) if i >= 0),
-                           default=-1)
+                stop = min(
+                    (i for i in (label.find(",", index), label.find("]", index)) if i >= 0),
+                    default=-1,
+                )
                 if stop < 0:
                     raise ValueError(f"not a directed edge: {label!r}")
                 name, index = label[index:stop], stop
@@ -134,8 +169,14 @@ class View:
 
     @classmethod
     def resolve(
-        cls, detail: Detail, fields: dict[str, list[str]] | None = None,
+        cls,
+        detail: Detail,
+        fields: dict[str, list[str]] | None = None,
     ) -> "View":
+        if detail not in _ORDER:
+            raise ValueError(
+                f"invalid detail level {detail!r}; expected 'standard' or 'full'"
+            )
         added = {name: list(dict.fromkeys(values)) for name, values in (fields or {}).items()}
         selected: dict[str, set[str]] = {}
         for name, catalog in _CATALOG.items():

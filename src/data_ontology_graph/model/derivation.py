@@ -56,28 +56,6 @@ def derived_match_existence(
     return MatchExistence.UNKNOWN
 
 
-def step_multiplicity(source: EntityDefinition, target: EntityDefinition) -> Multiplicity:
-    """Multiplicity from ``source``'s logical entity to ``target``'s on their common records.
-
-    The two definitions are of different logical entities on one dataset (graph-model 3.16). A
-    unique ``source`` puts each instance of its entity in at most one record, so it reaches at
-    most one instance of ``target``'s entity: ``many:1``.
-    """
-    return multiplicity_between(target.unique, source.unique)
-
-
-def step_match_existence(target: EntityDefinition) -> MatchExistence:
-    """Whether every common record has a value of ``target``'s logical entity (graph-model 3.17).
-
-    A ``complete`` definition conforms by definition (graph-model 1.13).
-    """
-    if target.total is False:
-        return MatchExistence.OPTIONAL
-    if target.total is True and target.conforming() is True:
-        return MatchExistence.ALWAYS
-    return MatchExistence.UNKNOWN
-
-
 def derived_direction(source: EntityDefinition, target: EntityDefinition) -> RelationshipDirection:
     return RelationshipDirection(
         multiplicity=derived_multiplicity(source, target),
@@ -92,6 +70,7 @@ class _DefinitionEntry:
     node_id: str
     definition: EntityDefinition
     column_positions: tuple[int, ...]
+    column_names: tuple[str, ...]
     key: DefinitionKey
 
 
@@ -125,7 +104,8 @@ class MembershipIndex:
                     )
                 ordinal = len(entries) + 1
                 col_positions = node.definition_column_positions(def_idx)
-                entries.append(_DefinitionEntry(node_id, definition, col_positions, key))
+                col_names = tuple(node.columns[pos].name for pos in col_positions)
+                entries.append(_DefinitionEntry(node_id, definition, col_positions, col_names, key))
                 ordinals[key] = ordinal
                 definitions[key] = definition
                 by_identity_ordinals[definition.identity_id].append(ordinal)
@@ -154,36 +134,53 @@ class MembershipIndex:
     def endpoint(key: DefinitionKey) -> JoinEndpoint:
         """The entity definition ``key`` as a relationship endpoint (graph-model 3.1)."""
         return JoinEndpoint(
-            node_id=key.node_id, identity_id=key.identity_id, dataset_columns=list(key.dataset_columns),
+            node_id=key.node_id,
+            identity_id=key.identity_id,
+            dataset_columns=list(key.dataset_columns),
         )
+
+    def endpoint_by_ordinal(self, ordinal: int) -> JoinEndpoint:
+        """The entity definition ``D<ordinal>`` as a relationship endpoint (columns in position order)."""
+        entry = self._entry(ordinal)
+        return JoinEndpoint(
+            node_id=entry.node_id,
+            identity_id=entry.definition.identity_id,
+            dataset_columns=list(entry.column_names),
+        )
+
+    def _entry(self, ordinal: int) -> _DefinitionEntry:
+        if ordinal < 1 or ordinal > len(self._entries):
+            raise KeyError(ordinal)
+        return self._entries[ordinal - 1]
 
     def definition_id(self, key: DefinitionKey) -> str:
         """The snapshot-local ID of the entity definition ``key`` (system design 3.6.1)."""
         return ids.format_id(ids.DEFINITION, self.ordinals[key])
 
+    def definition_id_by_ordinal(self, ordinal: int) -> str:
+        """Format snapshot-local ``D<ordinal>`` for a valid 1-based ordinal."""
+        self._entry(ordinal)
+        return ids.format_id(ids.DEFINITION, ordinal)
+
     def key_of_ordinal(self, ordinal: int) -> DefinitionKey:
         """Resolve a 1-based definition ordinal ``D<ordinal>`` to its ``DefinitionKey``."""
-        if ordinal < 1 or ordinal > len(self._entries):
-            raise KeyError(ordinal)
-        return self._entries[ordinal - 1].key
+        return self._entry(ordinal).key
 
     def definition_by_ordinal(self, ordinal: int) -> EntityDefinition:
         """Resolve a 1-based definition ordinal to its ``EntityDefinition``."""
-        if ordinal < 1 or ordinal > len(self._entries):
-            raise KeyError(ordinal)
-        return self._entries[ordinal - 1].definition
+        return self._entry(ordinal).definition
 
     def node_id_by_ordinal(self, ordinal: int) -> str:
         """Resolve a 1-based definition ordinal to its owning ``node_id``."""
-        if ordinal < 1 or ordinal > len(self._entries):
-            raise KeyError(ordinal)
-        return self._entries[ordinal - 1].node_id
+        return self._entry(ordinal).node_id
 
     def column_positions_by_ordinal(self, ordinal: int) -> tuple[int, ...]:
         """Resolve a 1-based definition ordinal to its interned sorted column-position tuple."""
-        if ordinal < 1 or ordinal > len(self._entries):
-            raise KeyError(ordinal)
-        return self._entries[ordinal - 1].column_positions
+        return self._entry(ordinal).column_positions
+
+    def column_names_by_ordinal(self, ordinal: int) -> tuple[str, ...]:
+        """Resolve a 1-based definition ordinal to column names in ascending column-position order."""
+        return self._entry(ordinal).column_names
 
     def node_ordinals(self, node_id: str) -> range:
         """Contiguous 1-based ``D<n>`` ordinals of dataset ``node_id`` in YAML order."""
@@ -213,26 +210,42 @@ class MembershipIndex:
     def edge_id(self, left: DefinitionKey, right: DefinitionKey) -> str:
         return ids.edge_id(*self.edge_order(left, right))
 
-    def resolve(self, edge_id: str) -> tuple[DefinitionKey, DefinitionKey]:
-        """The canonical endpoint pair an ``edge_id`` names; KeyError when it names none."""
+    def resolve_ordinals(self, edge_id: str) -> tuple[int, int]:
+        """The canonical ``(low_ordinal, high_ordinal)`` pair an ``edge_id`` names; KeyError if none."""
         ordinals = ids.edge_ordinals(edge_id)
         if ordinals is None or ordinals[1] > len(self._entries):
             raise KeyError(edge_id)
-        left = self._entries[ordinals[0] - 1].key
-        right = self._entries[ordinals[1] - 1].key
-        if left.identity_id != right.identity_id:
+        left = self._entries[ordinals[0] - 1]
+        right = self._entries[ordinals[1] - 1]
+        if left.definition.identity_id != right.definition.identity_id:
             raise KeyError(edge_id)
-        return left, right
+        return ordinals
+
+    def resolve(self, edge_id: str) -> tuple[DefinitionKey, DefinitionKey]:
+        """The canonical endpoint pair an ``edge_id`` names; KeyError when it names none."""
+        low, high = self.resolve_ordinals(edge_id)
+        return self._entries[low - 1].key, self._entries[high - 1].key
+
+    def pair_by_ordinals(self, left_ord: int, right_ord: int) -> JoinRelationship:
+        if left_ord == right_ord:
+            raise ValueError("a relationship requires two distinct definitions of the same logical entity")
+        low, high = (left_ord, right_ord) if left_ord < right_ord else (right_ord, left_ord)
+        entry_a = self._entry(low)
+        entry_b = self._entry(high)
+        if entry_a.definition.identity_id != entry_b.definition.identity_id:
+            raise ValueError("a relationship requires two distinct definitions of the same logical entity")
+        return JoinRelationship(
+            edge_id=ids.edge_id(low, high),
+            endpoint_a=self.endpoint_by_ordinal(low),
+            endpoint_b=self.endpoint_by_ordinal(high),
+            a_to_b=derived_direction(entry_a.definition, entry_b.definition),
+            b_to_a=derived_direction(entry_b.definition, entry_a.definition),
+        )
 
     def pair(self, left: DefinitionKey, right: DefinitionKey) -> JoinRelationship:
-        a, b = sorted((left, right), key=lambda key: self.ordinals[key])
-        return JoinRelationship(
-            edge_id=self.edge_id(a, b),
-            endpoint_a=self.endpoint(a), endpoint_b=self.endpoint(b),
-            a_to_b=derived_direction(self.definitions[a], self.definitions[b]),
-            b_to_a=derived_direction(self.definitions[b], self.definitions[a]),
-        )
+        return self.pair_by_ordinals(self.ordinals[left], self.ordinals[right])
 
     def relationship(self, edge_id: str) -> JoinRelationship:
         """The relationship an existing ``edge_id`` names; KeyError when it names none."""
-        return self.pair(*self.resolve(edge_id))
+        low, high = self.resolve_ordinals(edge_id)
+        return self.pair_by_ordinals(low, high)

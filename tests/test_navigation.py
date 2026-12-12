@@ -1,5 +1,5 @@
 """Directed edges at a dataset over the lending catalog
-(product graph-navigation; system design 2.3.2-2.3.3, 2.3.8, 2.3.10).
+(product graph-navigation; system design 2.3.2–2.3.3, 2.3.8, 2.3.10).
 """
 
 from pathlib import Path
@@ -15,49 +15,43 @@ from testkit.records import edges as edge_records
 
 
 def _definitions(response):
-    """(logical entity ID, start columns, listed end node_ids, edge_count, truncated) per definition."""
+    """(logical entity ID, start columns, listed end node_ids, edge_count) per definition."""
     return [
-        (group["identity_id"], definition["dataset_columns"],
-         [decode(response.edge_fields, edge)["to_node_id"] for edge in definition["edges"]],
-         definition["edge_count"], definition["truncated"])
+        (
+            group["identity_id"],
+            definition["dataset_columns"],
+            [decode(response.edge_fields, edge)["to_node_id"] for edge in definition["edges"]],
+            definition["edge_count"],
+        )
         for group in response.edge_groups
         for definition in group["entity_definitions"]
     ]
 
 
-def test_edges_are_grouped_by_entity_definition_and_limited_per_definition(lending_service) -> None:
+def test_edges_are_grouped_by_entity_definition_without_paging(lending_service) -> None:
     service = lending_service
     account = "sqlite:lending.account"
     complete = service.get_dataset_edges(account)
-    assert complete.limit == 200 and complete.truncated is False
-    # Groups follow logical entity ID, then columns; edges follow the end node_id.
+    assert complete.detail_omitted is False
+    assert complete.edge_count == 4
     assert _definitions(complete) == [
-        ("account_identity", ["account_id"],
-         ["sqlite:lending.account_holder", "sqlite:lending.loan"], 2, False),
-        ("region_identity", ["region_id"],
-         ["sqlite:lending.customer", "sqlite:lending.region"], 2, False),
+        (
+            "account_identity",
+            ["account_id"],
+            ["sqlite:lending.account_holder", "sqlite:lending.loan"],
+            2,
+        ),
+        (
+            "region_identity",
+            ["region_id"],
+            ["sqlite:lending.customer", "sqlite:lending.region"],
+            2,
+        ),
     ]
     assert {group["node_id"] for group in complete.edge_groups} == {account}
 
-    # A limit of 1 still shows every entity definition.
-    limited = service.get_dataset_edges(account, limit=1)
-    assert _definitions(limited) == [
-        ("account_identity", ["account_id"], ["sqlite:lending.account_holder"], 2, True),
-        ("region_identity", ["region_id"], ["sqlite:lending.customer"], 2, True),
-    ]
-    assert limited.truncated is True
-    # Only the targets of listed edges are returned.
-    assert set(by_id(limited.datasets, "node_id")) == {
-        account, "sqlite:lending.account_holder", "sqlite:lending.customer",
-    }
-    assert service.get_dataset_edges(account, limit=2).truncated is False
-    with pytest.raises(ValidationError):
-        service.get_dataset_edges(account, limit=0)
-    with pytest.raises(ValidationError):
-        service.get_dataset_edges(account, limit=1001)
 
-
-def test_edges_filter_by_logical_entity_and_start_columns(lending_service) -> None:
+def test_edges_filter_by_logical_entity_and_unordered_start_columns(lending_service, example_service) -> None:
     service = lending_service
     account = "sqlite:lending.account"
     region = service.get_dataset_edges(account, identity_id="region_identity")
@@ -65,16 +59,27 @@ def test_edges_filter_by_logical_entity_and_start_columns(lending_service) -> No
         ("region_identity", ["region_id"]),
     ]
     assert set(by_id(region.datasets, "node_id")) == {
-        account, "sqlite:lending.customer", "sqlite:lending.region",
+        account,
+        "sqlite:lending.customer",
+        "sqlite:lending.region",
     }
-    exact = service.get_dataset_edges(account, identity_id="region_identity",
-                              from_dataset_columns=["region_id"])
+    exact = service.get_dataset_edges(
+        account, identity_id="region_identity", from_dataset_columns=["region_id"]
+    )
     assert _definitions(exact) == _definitions(region)
+
+    # Composite column sets match order-insensitively
+    reordered = example_service.get_dataset_edges(
+        "dataset_a", identity_id="customer_identity", from_dataset_columns=["c3", "c1", "c2"]
+    )
+    assert reordered.edge_count == 1
+
     with pytest.raises(ValueError, match="no entity definition of 'loan_identity'"):
         service.get_dataset_edges(account, identity_id="loan_identity")
     with pytest.raises(ValueError, match="no entity definition"):
-        service.get_dataset_edges(account, identity_id="region_identity",
-                          from_dataset_columns=["account_id"])
+        service.get_dataset_edges(
+            account, identity_id="region_identity", from_dataset_columns=["account_id"]
+        )
     with pytest.raises(ValidationError, match="requires identity_id"):
         service.get_dataset_edges(account, from_dataset_columns=["region_id"])
 
@@ -87,7 +92,6 @@ def test_directed_edges_nest_in_their_datasets_and_every_target_is_returned(lend
     seed = datasets.pop(account)
     seed_edges = dataset_edges(seed, edges["edge_fields"])
     assert seed["distance"] == 0 and len(seed_edges) == seed["edge_count"] == 4
-    # Neighbours are boundary datasets: they report their edge count and list no edges.
     assert all(
         "edge_groups" not in record and record["distance"] == 1 for record in datasets.values()
     )
@@ -95,7 +99,8 @@ def test_directed_edges_nest_in_their_datasets_and_every_target_is_returned(lend
 
     relationship = service.get_relationship(seed_edges[0]["edge_id"])
     assert set(by_id(relationship.datasets, "node_id")) == {
-        relationship.endpoint_a["node_id"], relationship.endpoint_b["node_id"],
+        relationship.endpoint_a["node_id"],
+        relationship.endpoint_b["node_id"],
     }
     assert len(to_records(relationship.entity_definitions)) == 2
 
@@ -108,22 +113,26 @@ def test_a_same_dataset_relationship_gives_one_directed_edge_from_each_endpoint(
         DefinitionKey("net.device_link", "device", ("device_a",)),
         DefinitionKey("net.device_link", "device", ("device_b",)),
     )
-    own = [edge for edge in edge_records(service.get_dataset_edges(link)) if edge["edge_id"] == edge_id]
+    own = [
+        edge for edge in edge_records(service.get_dataset_edges(link)) if edge["edge_id"] == edge_id
+    ]
     assert [(edge["from_dataset_columns"], edge["to_dataset_columns"]) for edge in own] == [
-        (["device_a"], ["device_b"]), (["device_b"], ["device_a"]),
+        (["device_a"], ["device_b"]),
+        (["device_b"], ["device_a"]),
     ]
     from_a, from_b = own
     assert (from_a["match_existence"], from_a["reverse_match_existence"]) == ("unknown", "optional")
     assert (from_b["match_existence"], from_b["reverse_match_existence"]) == ("optional", "unknown")
     assert (from_a["from_description"], from_a["to_description"]) == (
-        "source device", "target device",
+        "source device",
+        "target device",
     )
 
-    # One logical entity, two entity definitions: each keeps its own list under a limit of 1.
-    [group] = service.get_dataset_edges(link, limit=1).edge_groups
+    [group] = service.get_dataset_edges(link).edge_groups
     assert group["identity_id"] == "device"
-    assert [(d["dataset_columns"], d["edge_count"], len(d["edges"]))
-            for d in group["entity_definitions"]] == [(["device_a"], 2, 1), (["device_b"], 2, 1)]
+    assert [
+        (d["dataset_columns"], d["edge_count"], len(d["edges"])) for d in group["entity_definitions"]
+    ] == [(["device_a"], 2, 2), (["device_b"], 2, 2)]
 
     with pytest.raises(ValueError, match="name from_dataset_columns"):
         service.get_relationship(edge_id, link)
@@ -131,13 +140,6 @@ def test_a_same_dataset_relationship_gives_one_directed_edge_from_each_endpoint(
     directed = decode(detail.edge_fields, detail.edge)
     assert directed["from_dataset_columns"] == ["device_b"]
     assert directed["match_existence"] == "optional"
-
-
-def test_default_bounds_do_not_depend_on_detail(lending_service) -> None:
-    service = lending_service
-    seeds = ["sqlite:lending.account"]
-    levels = ("essential", "standard", "full")
-    assert [service.get_dataset_edges(seeds[0], detail=level).limit for level in levels] == [200] * 3
 
 
 def test_traversal_reports_unknown_claims_relative_to_direction(example_service) -> None:
@@ -172,7 +174,7 @@ def test_traversal_reports_unknown_claims_relative_to_direction(example_service)
     assert edge_from_b["reverse_match_existence"] == "unknown"
 
 
-def test_get_relationship_accepts_reversed_ordinals_and_returns_canonical_edge_id(example_service) -> None:
+def test_get_relationship_accepts_reversed_ordinals_and_unordered_columns(example_service) -> None:
     service = example_service
     [listed] = edge_records(service.get_dataset_edges("dataset_a"))
     canonical_id = listed["edge_id"]
@@ -186,13 +188,14 @@ def test_get_relationship_accepts_reversed_ordinals_and_returns_canonical_edge_i
     assert via_reversed["edge_id"] == canonical_id
 
     canonical_from_b = service.get_relationship(
-        canonical_id, "dataset_b", from_dataset_columns=["d1", "d2"],
+        canonical_id, "dataset_b", from_dataset_columns=["d2", "d1"]
     ).model_dump(mode="json")
     reversed_from_b = service.get_relationship(
-        reversed_id, "dataset_b", from_dataset_columns=["d1", "d2"],
+        reversed_id, "dataset_b", from_dataset_columns=["d1", "d2"]
     ).model_dump(mode="json")
     assert reversed_from_b == canonical_from_b
     assert reversed_from_b["edge_id"] == canonical_id
+    assert canonical_from_b["from_dataset_columns"] == ["d1", "d2"]
 
     with pytest.raises(KeyError, match="unknown relationship"):
         service.get_relationship(f"{left}-{left}")

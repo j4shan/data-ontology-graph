@@ -7,7 +7,7 @@
 | 1.1 | The service keeps one published snapshot and its immutable search and navigation indexes resident. Evicting a disposable cache may change performance but never response semantics. Serves `product/non_functional.md#1.1`. |
 | 1.2 | Search performs exact and prefix lookup over the static trie, intersects per-word lookups for a multi-word query, then filters, deduplicates, orders stably, and limits per kind, with no dedicated relevance-ranking structure. Serves `product/non_functional.md#5.1`. |
 | 1.3 | Graph computation runs outside the request event loop, with bounded concurrent computations and cancellation support. Serves `product/non_functional.md#1.1`. |
-| 1.5 | Path search prunes entity links with no pivot passing the claim filters, and logical entities beyond the bound's distance to the target, before expansion, so each expansion can reach the target; it materializes no entity link collection for all pairs of logical entities, and a fixed enumeration bound turns a larger count into a lower bound. Serves `product/non_functional.md#1.1`. |
+| 1.5 | Path search traverses stated links in `EntityLinkIndex` using best-first search with filters inside the search and reverse-BFS step-distance pruning; it never infers or materializes all-pairs dataset entity links, enforces a fixed kept-result cap (20,000), queue work cap (200,000 pops), relaxation result cap (1,000), and aggregate relaxation sweep work cap (800,000 pops) turning overflow counts into lower bounds, and returns a cancellation error rather than partial results. Serves `product/non_functional.md#1.1`. |
 
 ## Resilience
 

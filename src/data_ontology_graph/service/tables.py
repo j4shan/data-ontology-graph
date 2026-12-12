@@ -1,9 +1,10 @@
 """Header-and-row tables for graph-object collections, and their lossless record form.
 
 A table column name is a dotted path into the record: ``to.node_id`` is the ``node_id`` field of
-the record's ``to`` object. A cell holds the value at that
-path, which may itself be a list or an object with provider-specific keys.
+the record's ``to`` object. A cell holds the value at that path, which may itself be a list or an
+object with provider-specific keys.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -49,7 +50,9 @@ def _expand(header: list[str], row: list[Any]) -> dict[str, Any]:
 
 
 def collection(
-    records: list[dict[str, Any]], header: list[str], response_format: ResponseFormat,
+    records: list[dict[str, Any]],
+    header: list[str],
+    response_format: ResponseFormat,
 ) -> Table | list[dict[str, Any]]:
     return to_table(records, header) if response_format == "table" else records
 
@@ -61,16 +64,15 @@ def _get(record: dict[str, Any], column: str) -> Any:
     return value
 
 
-RELATIONSHIP_HEADER = [
-    "edge_id", "identity_id",
-    "endpoint_a.node_id", "endpoint_a.dataset_columns",
-    "endpoint_b.node_id", "endpoint_b.dataset_columns",
-    "a_to_b.multiplicity", "a_to_b.match_existence",
-    "b_to_a.multiplicity", "b_to_a.match_existence",
-    "unknown_fields", "annotation",
-]
 DEFINITION_HEADER = [
-    "id", "node_id", "identity_id", "dataset_columns", "entity_universe", "unique", "total",
-    "conforms", "entity_expression", "entity_metadata", "description", "effective_description",
-    "description_source", "unknown_fields",
+    "id",
+    "node_id",
+    "identity_id",
+    "dataset_columns",
+    "expression",
+    "entity_universe",
+    "unique",
+    "total",
+    "conforms",
+    "unknown_fields",
 ]

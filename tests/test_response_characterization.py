@@ -21,11 +21,14 @@ from testkit.rpc import dispatch
 
 CATALOGS = ("lending", "open_accessor", "stated_relationships")
 FORMATS = ("table", "records")
-DETAILS = ("essential", "standard", "full")
-# Build-time values: the snapshot version carries the build time, and cursors its fingerprint.
-UNPINNED = {"version", "built_at", "next_cursor"}
-# Methods whose responses name no relationship, so they add no ``get_relationship`` requests.
-UNLISTED = {"graph.search", "graph.get_entity_links", "graph.find_paths"}
+UNPINNED = {"version", "built_at"}
+UNLISTED = {
+    "graph.search",
+    "graph.get_entity_links",
+    "graph.find_paths",
+    "graph.find_independent_routes",
+    "graph.find_connecting_subgraphs",
+}
 
 
 def _normalized(value):
@@ -58,33 +61,140 @@ def _requests(snapshot) -> list[tuple[str, dict]]:
     requests: list[tuple[str, dict]] = [("graph.snapshot_info", {})]
     for node_id in node_ids:
         requests.append(("graph.get_dataset", {"node_id": node_id}))
+        requests.append(("graph.get_dataset", {"node_id": node_id, "detail": "full"}))
     for identity_id in identity_ids:
-        for view in ("aggregated", "detailed"):
-            requests.append(("graph.get_entity_definitions",
-                             {"identity_id": identity_id, "view": view}))
-        requests.append(("graph.get_entity_definitions",
-                         {"identity_id": identity_id, "view": "detailed", "limit": 1}))
+        requests.append(("graph.get_entity_definitions", {"identity_id": identity_id}))
     for response_format in FORMATS:
-        for detail in DETAILS:
-            common = {"response_format": response_format, "detail": detail}
-            for node_id in node_ids:
-                for view in ("aggregated", "detailed"):
-                    requests.append(("graph.get_dataset_edges", {**common, "node_id": node_id, "view": view}))
-                requests.append(("graph.get_dataset_edges",
-                                 {**common, "node_id": node_id, "view": "detailed", "limit": 1}))
+        for node_id in node_ids:
+            requests.append(
+                (
+                    "graph.get_dataset_edges",
+                    {"response_format": response_format, "detail": "standard", "node_id": node_id},
+                )
+            )
+            node = snapshot.nodes_by_id[node_id]
+            if node.entity_definitions:
+                first_def = node.entity_definitions[0]
+                requests.append(
+                    (
+                        "graph.get_dataset_edges",
+                        {
+                            "response_format": response_format,
+                            "detail": "full",
+                            "node_id": node_id,
+                            "identity_id": first_def.identity_id,
+                            "from_dataset_columns": list(first_def.dataset_columns),
+                        },
+                    )
+                )
     names = {identity.name for identity in snapshot.logical_identities}
-    names |= {node.descriptor.display_name for node in snapshot.nodes if node.descriptor.display_name}
+    names |= {node.qualified_name for node in snapshot.nodes}
     for query in sorted(names):
         requests.append(("graph.search", {"query": query, "limit": 1000}))
+    link_index = snapshot.entity_link_index
     for identity_id in identity_ids:
         requests.append(("graph.get_entity_links", {"identity_id": identity_id}))
-        requests.append(("graph.get_entity_links", {"identity_id": identity_id, "link_kinds": "stated"}))
-        requests.append(("graph.get_entity_links", {"identity_id": identity_id, "multiplicity": ["many:1", "1:1"]}))
+        requests.append(
+            (
+                "graph.get_entity_links",
+                {"identity_id": identity_id, "multiplicity": ["many:1", "1:1"]},
+            )
+        )
+        eid = link_index.entity_id_of(identity_id)
+        partners = [
+            link_index.identity_of(p).identity_id for p in link_index.related_entity_ids(eid)
+        ]
+        if partners:
+            requests.append(
+                (
+                    "graph.get_entity_links",
+                    {
+                        "identity_id": identity_id,
+                        "detail": "full",
+                        "target_identity_ids": partners,
+                    },
+                )
+            )
     for left, right in combinations(identity_ids, 2):
         ends = {"source_identity_id": left, "target_identity_id": right}
         requests.append(("graph.find_paths", ends))
-        requests.append(("graph.find_paths", {**ends, "max_links": 3, "multiplicity": ["many:1", "1:1"]}))
-        requests.append(("graph.find_paths", {**ends, "link_kinds": "stated", "max_links": 4}))
+        requests.append(
+            ("graph.find_paths", {**ends, "max_links": 3, "multiplicity": ["many:1", "1:1"]})
+        )
+        requests.append(("graph.find_paths", {**ends, "max_links": 4, "condition": "none"}))
+    if len(identity_ids) >= 3:
+        first_ends = {"source_identity_id": identity_ids[0], "target_identity_id": identity_ids[-1]}
+        requests.append(("graph.find_paths", {**first_ends, "max_links": 3, "order": "converging"}))
+        requests.append(("graph.find_paths", {**first_ends, "max_links": 3, "self_links": True}))
+        requests.append(
+            (
+                "graph.find_paths",
+                {**first_ends, "max_links": 3, "via_identity_ids": [identity_ids[1]]},
+            )
+        )
+        requests.append(
+            (
+                "graph.find_paths",
+                {**first_ends, "max_links": 3, "avoid_identity_ids": [identity_ids[1]]},
+            )
+        )
+        requests.append(
+            (
+                "graph.find_connecting_subgraphs",
+                {
+                    "source_identity_id": identity_ids[0],
+                    "target_identity_id": identity_ids[-1],
+                    "participant_identity_ids": [identity_ids[1]],
+                    "k_unnamed": 1,
+                },
+            )
+        )
+        requests.append(
+            (
+                "graph.find_connecting_subgraphs",
+                {
+                    "source_identity_id": identity_ids[0],
+                    "target_identity_id": identity_ids[-1],
+                    "participant_identity_ids": [identity_ids[1]],
+                    "k_unnamed": 2,
+                },
+            )
+        )
+    if len(identity_ids) >= 4:
+        requests.append(
+            (
+                "graph.find_independent_routes",
+                {
+                    "source_identity_id": identity_ids[0],
+                    "target_identity_id": identity_ids[-1],
+                    "participant_identity_ids": [identity_ids[1], identity_ids[2]],
+                    "max_links": 3,
+                },
+            )
+        )
+    if len(identity_ids) >= 5:
+        requests.append(
+            (
+                "graph.find_independent_routes",
+                {
+                    "source_identity_id": identity_ids[0],
+                    "target_identity_id": identity_ids[-1],
+                    "participant_identity_ids": [identity_ids[1], identity_ids[2], identity_ids[3]],
+                    "max_links": 3,
+                },
+            )
+        )
+        requests.append(
+            (
+                "graph.find_connecting_subgraphs",
+                {
+                    "source_identity_id": identity_ids[0],
+                    "target_identity_id": identity_ids[-1],
+                    "participant_identity_ids": [identity_ids[1], identity_ids[2], identity_ids[3]],
+                    "k_unnamed": 1,
+                },
+            )
+        )
     return requests
 
 
@@ -102,8 +212,11 @@ def _responses(catalog: str) -> list[dict]:
         for side in ("endpoint_a", "endpoint_b"):
             endpoint = relationship.get(side)
             if endpoint:
-                params = {"edge_id": edge_id, "from_node_id": endpoint["node_id"],
-                          "from_dataset_columns": endpoint["dataset_columns"]}
+                params = {
+                    "edge_id": edge_id,
+                    "from_node_id": endpoint["node_id"],
+                    "from_dataset_columns": endpoint["dataset_columns"],
+                }
                 calls.append(("graph.get_relationship", params))
                 raw.append(dispatch(dispatcher, "graph.get_relationship", params))
     return [{"method": m, "params": p, "response": _normalized(r)} for (m, p), r in zip(calls, raw)]
@@ -140,30 +253,31 @@ def test_requests_derive_no_more_relationships_than_they_list(catalog: str, monk
     for method, params in _requests(snapshot):
         calls["count"] = 0
         response = dispatch(dispatcher, method, params)
-        # Every listed relationship or directed edge names its edge_id, `D<i>-D<j>`.
         listed = len(re.findall(r'"D[1-9][0-9]*-D[1-9][0-9]*"', json.dumps(response)))
         assert calls["count"] <= listed, (method, params, calls["count"], listed)
 
 
-@pytest.mark.parametrize(("build", "method", "params"), [
-    (fanout_service, "graph.get_dataset_edges", {"node_id": SEED, "identity_id": TENANT}),
-    (lambda: with_roles(210), "graph.get_entity_definitions", {"identity_id": TENANT}),
-    (lambda: with_roles(210), "graph.get_entity_definitions", {"identity_id": TENANT, "view": "detailed", "limit": 1}),
-], ids=["edges-auto-aggregated", "definitions-auto-aggregated", "definitions-detailed"])
-def test_discovery_above_the_threshold_derives_no_relationships(build, method, params, monkeypatch) -> None:
-    """The committed catalogs stay below the 200-dataset threshold, so automatic aggregation is
-    reached only by the synthetic fan-out catalog: it must derive no relationship either."""
+@pytest.mark.parametrize(
+    ("build", "method", "params"),
+    [
+        (fanout_service, "graph.get_dataset_edges", {"node_id": SEED, "identity_id": TENANT}),
+        (lambda: with_roles(210), "graph.get_entity_definitions", {"identity_id": TENANT}),
+    ],
+    ids=["edges-collapsed", "definitions-collapsed"],
+)
+def test_discovery_above_the_threshold_derives_no_relationships(
+    build, method, params, monkeypatch
+) -> None:
     service = build()
     derived = []
-    original = type(service.index.memberships).pair
+    original = type(service.index.memberships).pair_by_ordinals
 
     def counted(self, *args, **kwargs):
         derived.append(args)
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(type(service.index.memberships), "pair", counted)
+    monkeypatch.setattr(type(service.index.memberships), "pair_by_ordinals", counted)
     response = dispatch(service, method, params)
     assert "result" in response, response
-    if "view" not in params:
-        assert response["result"]["view"] == "aggregated"
+    assert response["result"]["detail_omitted"] is True
     assert derived == []

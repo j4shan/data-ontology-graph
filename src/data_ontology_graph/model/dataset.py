@@ -313,6 +313,12 @@ class DatasetNode(ClaimModel):
         """Interned sorted ascending tuple of column positions for the grain, or None when unknown."""
         return self._grain_positions
 
+    def grain_column_names(self) -> list[str] | None:
+        """Grain column names in ascending column-position order, or None when unknown."""
+        if self._grain_positions is None:
+            return None
+        return [self.columns[pos].name for pos in self._grain_positions]
+
     def definition_column_positions(self, index: int) -> tuple[int, ...]:
         """Interned sorted ascending tuple of column positions for ``entity_definitions[index]``."""
         return self._definition_column_positions[index]

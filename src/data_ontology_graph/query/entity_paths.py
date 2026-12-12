@@ -1,558 +1,1786 @@
-"""Path search between logical entities (system design 2.3.6).
+"""Path search over certified, stated entity links (`EntityLinkIndex`, system design 2.3.6–2.3.7).
 
-The search returns every path, or participant subgraph, that exists within the bounds under the
-caller's filters; it never judges which existing results are wanted. An entity link joins two logical
-entities that have entity definitions on a common dataset or a stated cross-entity relationship.
-Each way to make an entity link is a pivot: one definition of each logical entity on a common dataset,
-read in the direction of travel, or the stated cross-entity relationship with its claims. A
-realisation picks one pivot per entity link; two consecutive dataset pivots on one definition of the
-middle logical entity meet on the same records, so they restate the shorter path. A stated
-pivot never restates.
+Three dedicated search routines operate directly on integer ``entity_id``s (``1..E`` in ascending
+``identity_id`` order) and normalized ``L<n>`` link records:
+
+- ``search_paths``: simple routes from ``source`` to ``target`` optionally visiting 0–3 ``via``
+  entities in any order, using unified best-first A* search with reverse-BFS step-distance pruning.
+- ``search_independent_routes``: separate legs through each of 2–3 ``participants`` (each leg
+  avoiding the other participants), combining best-first leg streams with the exact exclusive-edge
+  stopping bound ``distinct_pairs >= len(leg) + 2*(k - 1)`` and merging identical pair-link sets.
+- ``search_connecting_subgraphs``: undirected connected induced subgraphs holding ``source``,
+  ``target``, 1–3 ``participants``, and up to ``k_unnamed`` (0–2) bridge entities.
+
+Ranking uses link claims and conditions only (never pivots or datasets). Cancellation raises
+``RequestCancelledError`` immediately and never returns partial results.
 """
+
 from __future__ import annotations
 
+import heapq
 import itertools
-from collections import Counter
-from collections.abc import Callable
+from collections import Counter, deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from typing import Any, Literal
 
-from data_ontology_graph.model.derivation import MembershipIndex, step_match_existence, step_multiplicity
-from data_ontology_graph.model.entity_relationship import EntityRelationshipIndex
+from data_ontology_graph.model.entity_relationship import (
+    EntityLinkIndex,
+    EntityLinkReading,
+)
 from data_ontology_graph.model.enums import MatchExistence, Multiplicity
 
-SCAN_CAP = 20_000
-"""Paths enumerated per search before a count is reported as a lower bound."""
-RELAXATION_CAP = 1_000
-"""Paths enumerated per relaxation count; a relaxation only needs to show that more exist."""
-LEG_COMBINATION_LEGS = 10
-"""Legs per participant combined into independent-leg subgraphs, shortest first."""
-THROUGH_LIMIT = 10
-TO_ONE = frozenset({Multiplicity.MANY_TO_ONE, Multiplicity.ONE_TO_ONE})
-CONVERGING = TO_ONE | {Multiplicity.ONE_TO_MANY}
 
-Chain = tuple[str, ...]
+SCAN_CAP = 20_000
+"""Maximum kept results per search before a count is reported as a lower bound."""
+WORK_CAP = 200_000
+"""Maximum priority-queue pops or candidate evaluations per search before stopping with a lower bound."""
+RELAXATION_SWEEP_WORK_CAP = 800_000
+"""Aggregate work budget across all relaxation searches for one request."""
+RELAXATION_CAP = 1_000
+"""Minimum count cap for within-method relaxations and cap for cross-method relaxations."""
+MAX_PATH_LINKS = 6
+"""Maximum steps allowed in ``find_paths`` / ``find_independent_routes``."""
+THROUGH_LIMIT = 10
+"""Maximum intermediate entities reported in ``find_paths`` filter_report.through_entities."""
+
+TO_ONE = frozenset({Multiplicity.MANY_TO_ONE, Multiplicity.ONE_TO_ONE})
+FROM_ONE = frozenset({Multiplicity.ONE_TO_MANY, Multiplicity.ONE_TO_ONE})
+CONVERGING = TO_ONE | FROM_ONE
+
+ConvergingPhase = Literal["to_one", "from_one", "either"]
 Cancelled = Callable[[], bool]
 
 
-@dataclass(frozen=True)
-class Pivot:
-    node_id: str | None
-    """The common dataset; None for the stated cross-entity relationship."""
-    source_columns: tuple[str, ...]
-    target_columns: tuple[str, ...]
-    multiplicity: Multiplicity
-    match_existence: MatchExistence
+class RequestCancelledError(InterruptedError):
+    """Raised when a cooperative cancellation event is set during graph computation."""
 
 
-@dataclass(frozen=True)
-class PathQuery:
-    source: str
-    target: str
-    max_links: int = 2
-    stated_only: bool = False
-    multiplicity: frozenset[Multiplicity] | None = None
-    converging: bool = False
-    match_existence: frozenset[MatchExistence] | None = None
-    avoid: frozenset[str] = frozenset()
-    participants: tuple[str, ...] = ()
-    closed: bool = False
-    shape: str = "both"
-    k_unnamed: int = 0
-    exclude_restatements: bool = True
-    self_links: bool = False
-
-    @property
-    def claim_filtered(self) -> bool:
-        return self.multiplicity is not None or self.match_existence is not None or self.converging
-
-
-@dataclass
-class Found:
-    """One result: its logical entities, its entity links (pairs in the direction read), and its rank key."""
-
-    entities: Chain
-    links: tuple[tuple[str, str], ...]
-    shape: str
-    key: tuple
-    order: tuple
-    legs: dict[str, Chain] | None = None
-    unnamed: Chain | None = None
-
-
-@dataclass
-class SearchResult:
-    found: list[Found]
-    lower_bound: bool
-    leg_counts: dict[str, int] | None = None
-
-
-class EntityLinks:
-    """Entity links between logical entities, derived on demand from the membership index.
-
-    Neighbours come from a membership lookup: a logical entity's definitions give its datasets,
-    whose definitions give the linked logical entities, deduplicated once. A logical entity links
-    to itself when a dataset holds two of its definitions. Results are cached per snapshot.
-    """
-
-    def __init__(self, memberships: MembershipIndex, stated: EntityRelationshipIndex) -> None:
-        self.memberships = memberships
-        self.stated = stated
-        self._neighbours: dict[str, tuple[str, ...]] = {}
-        self._pivots: dict[tuple[str, str], tuple[Pivot, ...]] = {}
-        self._options: dict[tuple[str, str], tuple[Pivot, ...]] = {}
-        self.dataset_count = {
-            identity: len({key.node_id for key in keys})
-            for identity, keys in memberships.by_identity.items()
-        }
-
-    def neighbours(self, identity: str) -> tuple[str, ...]:
-        hit = self._neighbours.get(identity)
-        if hit is None:
-            keys = self.memberships.by_identity.get(identity, ())
-            node_ids = {key.node_id for key in keys}
-            linked = {
-                definition.identity_id
-                for node_id in node_ids
-                for definition in self.memberships.nodes[node_id].entity_definitions
-            }
-            if len(keys) == len(node_ids):
-                linked.discard(identity)
-            linked.update(self.stated.related(identity))
-            hit = tuple(sorted(linked))
-            self._neighbours[identity] = hit
-        return hit
-
-    def options(self, source: str, target: str) -> tuple[Pivot, ...]:
-        """Every way to make the entity link: its dataset pivots, then the stated relationship."""
-        hit = self._options.get((source, target))
-        if hit is None:
-            relationship = self.stated.between(source, target)
-            stated = ()
-            if relationship is not None:
-                claims = relationship.read_from(source)
-                stated = (Pivot(None, (), (), claims.multiplicity, claims.match_existence),)
-            hit = self.pivots(source, target) + stated
-            self._options[(source, target)] = hit
-        return hit
-
-    def pivots(self, source: str, target: str) -> tuple[Pivot, ...]:
-        """The entity link's pivots on common datasets."""
-        hit = self._pivots.get((source, target))
-        if hit is None:
-            by_node: dict[str, list] = {}
-            for key in self.memberships.by_identity.get(target, ()):
-                by_node.setdefault(key.node_id, []).append(key)
-            out = []
-            for a in self.memberships.by_identity.get(source, ()):
-                for b in by_node.get(a.node_id, ()):
-                    if a == b:
-                        continue
-                    left, right = self.memberships.definitions[a], self.memberships.definitions[b]
-                    out.append(Pivot(a.node_id, a.dataset_columns, b.dataset_columns,
-                                     step_multiplicity(left, right), step_match_existence(right)))
-            hit = tuple(out)
-            self._pivots[(source, target)] = hit
-        return hit
-
-    def is_stated(self, left: str, right: str) -> bool:
-        return self.stated.between(left, right) is not None
-
-
-# ---- filtered entity link graph -----------------------------------------------------------------
-
-def _pivot_passes(pivot: Pivot, query: PathQuery) -> bool:
-    if query.multiplicity is not None and pivot.multiplicity not in query.multiplicity:
-        return False
-    return query.match_existence is None or pivot.match_existence in query.match_existence
-
-
-def _phase(phase: int, multiplicity: Multiplicity, converging: bool) -> int | None:
-    """Converging order: ``many:1`` entity links, then ``1:many`` entity links; ``1:1`` fits either."""
-    if not converging:
-        return 0
-    if multiplicity is Multiplicity.ONE_TO_ONE:
-        return phase
-    if multiplicity is Multiplicity.MANY_TO_ONE:
-        return 0 if phase == 0 else None
-    if multiplicity is Multiplicity.ONE_TO_MANY:
-        return 1
-    return None
-
-
-class _Links:
-    """The entity link graph under one query: stated-only, avoided entities, and per-link claim filters
-    (an entity link is usable when one of its pivots passes them, in the direction travelled)."""
-
-    def __init__(self, links: EntityLinks, query: PathQuery) -> None:
-        self.links, self.query = links, query
-        self._out: dict[str, tuple[str, ...]] = {}
-        self._in: dict[str, tuple[str, ...]] = {}
-
-    def usable(self, source: str, target: str) -> bool:
-        if self.query.stated_only and not self.links.is_stated(source, target):
-            return False
-        if self.query.multiplicity is None and self.query.match_existence is None:
-            return True
-        return any(_pivot_passes(p, self.query) for p in self.links.options(source, target))
-
-    def out(self, u: str) -> tuple[str, ...]:
-        hit = self._out.get(u)
-        if hit is None:
-            hit = tuple(v for v in self.links.neighbours(u)
-                        if v not in self.query.avoid and self.usable(u, v))
-            self._out[u] = hit
-        return hit
-
-    def into(self, u: str) -> tuple[str, ...]:
-        hit = self._in.get(u)
-        if hit is None:
-            hit = tuple(v for v in self.links.neighbours(u)
-                        if v not in self.query.avoid and self.usable(v, u))
-            self._in[u] = hit
-        return hit
-
-    def distances_to(self, target: str, bound: int, blocked: str) -> dict[str, int]:
-        """The number of usable entity links from each logical entity to ``target``, within ``bound``."""
-        dist, frontier = {target: 0}, [target]
-        for depth in range(1, bound + 1):
-            nxt = []
-            for u in frontier:
-                for v in self.into(u):
-                    if v not in dist and v != blocked:
-                        dist[v] = depth
-                        nxt.append(v)
-            frontier = nxt
-        return dist
-
-
-def realisable(links: EntityLinks, chain: Chain, query: PathQuery) -> bool:
-    """Whether one pivot per entity link passes the claim filters and the order, with no two consecutive
-    pivots on one definition when restatements are excluded.
-
-    Kept per entity link and order phase: the number of reachable pivots and their count per ending
-    definition, so a pivot is reachable when some predecessor ends on another definition.
-    """
-    previous: dict[int, tuple[int, Counter]] | None = None
-    for source, target in zip(chain, chain[1:]):
-        reached: dict[int, list[Pivot]] = {}
-        for pivot in links.options(source, target):
-            if not _pivot_passes(pivot, query):
-                continue
-            if previous is None:
-                phase = _phase(0, pivot.multiplicity, query.converging)
-                if phase is not None:
-                    reached.setdefault(phase, []).append(pivot)
-                continue
-            for prior, (count, ends) in previous.items():
-                phase = _phase(prior, pivot.multiplicity, query.converging)
-                if phase is None:
-                    continue
-                blocked = (ends.get((pivot.node_id, pivot.source_columns), 0)
-                           if query.exclude_restatements and pivot.node_id is not None else 0)
-                if count > blocked:
-                    reached.setdefault(phase, []).append(pivot)
-        if not reached:
-            return False
-        previous = {
-            phase: (len(pivots), Counter((p.node_id, p.target_columns) for p in pivots if p.node_id is not None))
-            for phase, pivots in reached.items()
-        }
-    return True
-
-
-def enumerate_paths(links: EntityLinks, query: PathQuery, cancelled: Cancelled,
-                    cap: int = SCAN_CAP) -> tuple[list[Chain], bool]:
-    """Every path from source to target within the bound under the query, and whether the
-    enumeration stopped early (scan cap or cancellation). No logical entity repeats, except that
-    with ``self_links`` a logical entity may take one self link (two of its definitions on one
-    dataset, or a stated self relationship) before the path moves on."""
-    graph = _Links(links, query)
-    source, target = query.source, query.target
-    if source in query.avoid or target in query.avoid:
-        return [], False
-    if source == target:
-        if source in graph.out(source) and realisable(links, (source, source), query):
-            return [(source, source)], False
-        return [], False
-    dist = graph.distances_to(target, query.max_links, source)
-    if query.self_links:
-        # The pass above never routes through the source; a self link there needs its distance.
-        through = [dist[v] + 1 for v in graph.out(source) if v in dist and v != source]
-        if through:
-            dist[source] = min(through)
-    raw: list[Chain] = []
-    chain, on = [source], {source}
-    stopped = False
-
-    def visit(u: str) -> None:
-        nonlocal stopped
-        if cancelled():
-            stopped = True
-            return
-        for v in graph.out(u):
-            if stopped:
-                return
-            self_step = v == u
-            if self_step:
-                if not query.self_links or (len(chain) > 1 and chain[-2] == u):
-                    continue
-            elif v in on:
-                continue
-            remaining = dist.get(v)
-            if remaining is None or len(chain) + remaining > query.max_links:
-                continue
-            if v == target:
-                raw.append((*chain, v))
-                if len(raw) >= cap:
-                    stopped = True
-                continue
-            chain.append(v)
-            on.add(v)
-            visit(v)
-            chain.pop()
-            if not self_step:
-                on.discard(v)
-
-    visit(source)
-    kept = []
-    for c in raw:
-        if cancelled():
-            return kept, True
-        if realisable(links, c, query):
-            kept.append(c)
-    return kept, stopped
-
-
-def linked_entities(links: EntityLinks, query: PathQuery) -> list[str]:
-    """The logical entities one entity link from ``query.source`` under its link kind, avoided
-    logical entities and claim filters (read from the source), in ID order."""
-    return list(_Links(links, query).out(query.source))
-
-
-# ---- results --------------------------------------------------------------------------------------
-
-def _unknown_links(links: EntityLinks, pairs) -> int:
-    return sum(
-        all(p.multiplicity is Multiplicity.UNKNOWN for p in links.options(a, b)) for a, b in pairs
-    )
-
-
-def _pairs(chain: Chain) -> tuple[tuple[str, str], ...]:
-    return tuple(zip(chain, chain[1:]))
-
-
-def _path_found(links: EntityLinks, chain: Chain, shape: str, legs=None) -> Found:
-    pairs = _pairs(chain)
-    return Found(chain, pairs, shape, (len(pairs), _unknown_links(links, pairs)), chain, legs=legs)
-
-
-def _legs(links: EntityLinks, query: PathQuery, cancelled: Cancelled, cap: int = SCAN_CAP) -> SearchResult:
-    chains, lower = enumerate_paths(links, replace(query, participants=()), cancelled, cap)
-    parts = set(query.participants)
-    per = {p: [c for c in chains if p in c[1:-1]] for p in query.participants}
-    counts = {p: len(v) for p, v in per.items()}
-    if any(not v for v in per.values()):
-        return SearchResult([], lower, counts)
-    found: list[Found] = []
-    if query.shape in ("shared_chain", "both"):
-        for c in chains:
-            if parts <= set(c[1:-1]):
-                found.append(_path_found(links, c, "shared_chain", {p: c for p in query.participants}))
-    if query.shape in ("independent", "both") and len(parts) > 1:
-        independent = {p: [c for c in v if not (parts - {p}) & set(c)] for p, v in per.items()}
-        if all(independent.values()):
-            top = {p: sorted(v, key=lambda c: (len(c), c))[:LEG_COMBINATION_LEGS] for p, v in independent.items()}
-            lower = lower or any(len(v) > LEG_COMBINATION_LEGS for v in independent.values())
-            for combo in itertools.product(*(top[p] for p in query.participants)):
-                oriented = _orient({tuple(sorted(e)) for c in combo for e in _pairs(c)}, query.source)
-                entities = tuple(sorted({e for c in combo for e in c}))
-                found.append(Found(entities, oriented, "independent",
-                                   (len(oriented), _unknown_links(links, oriented)),
-                                   tuple(x for c in combo for x in c),
-                                   legs=dict(zip(query.participants, combo))))
-    return SearchResult(found, lower, counts)
-
-
-def _orient(edges, source: str) -> tuple[tuple[str, str], ...]:
-    """Entity links of a subgraph read away from ``source`` (breadth first, then by ID)."""
-    adjacent: dict[str, set[str]] = {}
-    for a, b in edges:
-        adjacent.setdefault(a, set()).add(b)
-        adjacent.setdefault(b, set()).add(a)
-    out, seen, frontier = [], {source}, [source]
-    done: set[tuple[str, str]] = set()
-    while frontier:
-        nxt = []
-        for u in sorted(frontier):
-            for v in sorted(adjacent.get(u, ())):
-                pair = tuple(sorted((u, v)))
-                if pair in done:
-                    continue
-                done.add(pair)
-                out.append((u, v))
-                if v not in seen:
-                    seen.add(v)
-                    nxt.append(v)
-        frontier = nxt
-    return tuple(out)
-
-
-def _on_path(adjacent: dict[str, list[str]], source: str, target: str, member: str) -> bool:
-    """Whether ``member`` lies on a path from source to target inside a small subgraph."""
-    stack = [(source, (source,))]
-    while stack:
-        u, path = stack.pop()
-        for v in adjacent.get(u, ()):
-            if v in path:
-                continue
-            if v == target:
-                if member in path:
-                    return True
-                continue
-            stack.append((v, (*path, v)))
+def _never_cancelled() -> bool:
     return False
 
 
-def _closed(links: EntityLinks, query: PathQuery, cancelled: Cancelled, cap: int = SCAN_CAP) -> SearchResult:
-    """Subgraphs of the two logical entities, the participants and up to ``k_unnamed`` other
-    logical entities with every entity link among them; each participant and other logical entity lies
-    on a path from source to target inside it."""
-    graph = _Links(links, query)
-    terms = (query.source, query.target, *query.participants)
-    if any(t in query.avoid for t in terms):
-        return SearchResult([], False)
-    named = set(terms)
-    candidates = sorted({
-        v for t in terms for v in graph.out(t)
-        if v not in named and sum(1 for u in terms if u in graph.out(v)) >= 2
-    })
-    found: list[Found] = []
-    for k in range(query.k_unnamed + 1):
-        for extra in itertools.combinations(candidates, k):
-            if cancelled() or len(found) >= cap:
-                return SearchResult(found, True)
-            members = named | set(extra)
-            adjacent = {u: [v for v in graph.out(u) if v in members and v != u] for u in members}
-            if all(_on_path(adjacent, query.source, query.target, m) for m in (*query.participants, *extra)):
-                edges = {tuple(sorted((u, v))) for u in members for v in adjacent[u]}
-                oriented = _orient(edges, query.source)
-                found.append(Found(tuple(sorted(members)), oriented, "closed",
-                                   (k, len(oriented), _unknown_links(links, oriented)),
-                                   tuple(sorted(members)), unnamed=extra))
-    return SearchResult(found, False)
+def _check_cancelled(cancelled: Cancelled) -> None:
+    if cancelled():
+        raise RequestCancelledError("graph navigation request cancelled")
 
 
-def search(links: EntityLinks, query: PathQuery, cancelled: Cancelled = lambda: False,
-           cap: int = SCAN_CAP) -> SearchResult:
-    if not query.participants:
-        chains, lower = enumerate_paths(links, query, cancelled, cap)
-        return SearchResult([_path_found(links, c, "path") for c in chains], lower)
-    if query.closed:
-        return _closed(links, query, cancelled, cap)
-    return _legs(links, query, cancelled, cap)
+def multiplicity_class(mult: Multiplicity) -> int:
+    """Ranking class for multiplicity (0 = 1:1/many:1/1:many, 1 = many:many, 2 = unknown)."""
+    if mult in CONVERGING:
+        return 0
+    if mult is Multiplicity.MANY_TO_MANY:
+        return 1
+    return 2
 
 
-def ranked(found: list[Found]) -> list[tuple[int, Found]]:
-    """Results by rank key, then logical entity IDs, each with its tie group."""
-    out, group, last = [], -1, None
-    for item in sorted(found, key=lambda f: (f.key, f.shape, f.order)):
-        if item.key != last:
-            group += 1
-            last = item.key
-        out.append((group, item))
-    return out
+def is_symmetric_multiplicities(mults: frozenset[Multiplicity] | None) -> bool:
+    """Whether a multiplicity filter reads identically in both directions."""
+    if mults is None:
+        return True
+    return (Multiplicity.ONE_TO_MANY in mults) == (Multiplicity.MANY_TO_ONE in mults)
 
 
-# ---- filter report and relaxations --------------------------------------------------------------------
+def reading_score(reading: EntityLinkReading) -> tuple[int, int, int, int]:
+    """Single-link ranking tuple ``(mult_class, has_condition, link_ordinal, reading_rank)``."""
+    return (
+        multiplicity_class(reading.multiplicity),
+        1 if reading.condition is not None else 0,
+        reading.ordinal,
+        0 if reading.reading == "forward" else 1,
+    )
 
-@dataclass(frozen=True)
+
+class _WorkBudget:
+    """Shared work-unit budget threaded across a search or multi-search relaxation sweep."""
+
+    __slots__ = ("limit", "remaining")
+
+    def __init__(self, limit: int = RELAXATION_SWEEP_WORK_CAP) -> None:
+        self.limit = max(0, limit)
+        self.remaining = self.limit
+
+    @property
+    def used(self) -> int:
+        return self.limit - self.remaining
+
+    def sub_cap(self, per_search: int = WORK_CAP) -> int:
+        return min(per_search, max(0, self.remaining))
+
+    def consume(self, used: int) -> None:
+        self.remaining = max(0, self.remaining - used)
+
+
+# ---- Query dataclasses ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True, frozen=True)
+class LinkFilter:
+    multiplicity: frozenset[Multiplicity] | None = None
+    match_existence: frozenset[MatchExistence] | None = None
+    condition_none: bool = False
+    converging: bool = False
+    avoid: frozenset[int] = frozenset()
+
+
+@dataclass(slots=True, frozen=True)
+class PathsQuery:
+    source: int
+    target: int
+    max_links: int = 2
+    via: tuple[int, ...] = ()
+    flt: LinkFilter = LinkFilter()
+    self_links: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class IndependentRoutesQuery:
+    source: int
+    target: int
+    participants: tuple[int, ...]
+    max_links: int = 2
+    flt: LinkFilter = LinkFilter()
+    self_links: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class ConnectingSubgraphsQuery:
+    source: int
+    target: int
+    participants: tuple[int, ...]
+    k_unnamed: int = 0
+    multiplicity: frozenset[Multiplicity] | None = None
+    condition_none: bool = False
+    avoid: frozenset[int] = frozenset()
+
+
+# ---- Materialized result dataclasses -------------------------------------------------------------
+
+
+@dataclass(slots=True, frozen=True)
+class StepLinkResult:
+    reading: EntityLinkReading
+    is_best: bool
+    phase: ConvergingPhase | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class StepResult:
+    from_entity_id: int
+    to_entity_id: int
+    link_count: int
+    excluded_link_count: int
+    links: tuple[StepLinkResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class RouteResult:
+    entities: tuple[int, ...]
+    key: tuple[int, int, int, int]
+    steps: tuple[StepResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class LegResult:
+    participant_entity_id: int
+    entities: tuple[int, ...]
+    steps: tuple[StepResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class IndependentRouteResult:
+    distinct_pair_count: int
+    alternative_leg_sets: int
+    key: tuple[int, int, int, int, int]
+    order_key: tuple[tuple[int, ...], ...]
+    legs: tuple[LegResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class SubgraphPairResult:
+    endpoint_a: int
+    endpoint_b: int
+    link_count: int
+    excluded_link_count: int
+    links: tuple[StepLinkResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class ConnectingSubgraphResult:
+    entities: tuple[int, ...]
+    unnamed: tuple[int, ...]
+    key: tuple[int, int, int, int, int]
+    pairs: tuple[SubgraphPairResult, ...]
+
+
+@dataclass(slots=True, frozen=True)
 class Count:
     total: int
     lower_bound: bool
 
 
-@dataclass(frozen=True)
-class FilterReport:
+@dataclass(slots=True, frozen=True)
+class PathsSearchOutcome:
+    results: list[RouteResult]
+    lower_bound: bool
+    work_used: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class IndependentRoutesOutcome:
+    results: list[IndependentRouteResult]
+    lower_bound: bool
+    work_used: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class ConnectingSubgraphsOutcome:
+    results: list[ConnectingSubgraphResult]
+    lower_bound: bool
+    work_used: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class PathsFilterReportData:
     unfiltered: Count
     by_links: dict[int, int]
     fewer_links_total: int
-    unknown_multiplicity_total: int
     to_one: Count
     from_one: Count
     converging: Count
     always_match: Count
-    through: list[tuple[str, int]]
-    leg_counts: dict[str, int] | None
+    unconditional: Count
+    through: list[tuple[int, int]]
 
 
-FROM_ONE = frozenset({Multiplicity.ONE_TO_MANY, Multiplicity.ONE_TO_ONE})
+@dataclass(slots=True, frozen=True)
+class IndependentRoutesFilterReportData:
+    unfiltered: Count
+    to_one: Count
+    from_one: Count
+    converging: Count
+    always_match: Count
+    unconditional: Count
+    leg_counts: dict[int, int]
 
 
-def filter_report(links: EntityLinks, query: PathQuery, cancelled: Cancelled) -> FilterReport:
-    """Paths between the two logical entities with the claim filters removed, and what each claim
-    setting would keep; same bound, link kinds, avoided logical entities and self links.
+@dataclass(slots=True, frozen=True)
+class ConnectingSubgraphsFilterReportData:
+    unfiltered: Count
+    unconditional: Count
 
-    ``to_one`` keeps paths whose every entity link is ``many:1`` or ``1:1`` (each source instance reaches
-    one target instance), ``from_one`` the reverse (``1:many`` or ``1:1``), and ``converging``
-    ``many:1`` entity links then ``1:many`` entity links, and ``always_match`` paths whose every
-    entity link has ``always`` match existence.
-    """
-    base = replace(query, participants=(), closed=False, multiplicity=None, match_existence=None,
-                   converging=False, k_unnamed=0)
-    every, every_lower = enumerate_paths(links, base, cancelled)
 
-    def count(**changes) -> Count:
-        found, lower = enumerate_paths(links, replace(base, **changes), cancelled)
-        return Count(len(found), lower)
+@dataclass(slots=True, frozen=True)
+class RelaxationOutcome:
+    method: str | None
+    change: dict[str, Any]
+    total: int
+    total_is_lower_bound: bool
 
-    through = Counter(e for c in every for e in set(c[1:-1]))
-    return FilterReport(
-        unfiltered=Count(len(every), every_lower),
-        by_links=dict(sorted(Counter(len(c) - 1 for c in every).items())),
-        fewer_links_total=sum(len(c) - 1 < query.max_links for c in every),
-        unknown_multiplicity_total=sum(_unknown_links(links, _pairs(c)) > 0 for c in every),
-        to_one=count(multiplicity=TO_ONE),
-        from_one=count(multiplicity=FROM_ONE),
-        converging=count(multiplicity=CONVERGING, converging=True),
-        always_match=count(match_existence=frozenset({MatchExistence.ALWAYS})),
-        through=sorted(through.items(), key=lambda item: (-item[1], item[0]))[:THROUGH_LIMIT],
-        leg_counts=({p: sum(p in c[1:-1] for c in every) for p in query.participants}
-                    if query.participants and not query.closed else None),
+
+# ---- Filtered view over EntityLinkIndex ----------------------------------------------------------
+
+
+@dataclass(slots=True, frozen=True)
+class _StepSpec:
+    total_links: int
+    readings: tuple[EntityLinkReading, ...]
+    best_cost: tuple[int, int, int]
+    to_one_cond: int | None
+    from_one_cond: int | None
+
+
+def _reading_matches(reading: EntityLinkReading, flt: LinkFilter) -> bool:
+    if flt.condition_none and reading.condition is not None:
+        return False
+    if flt.multiplicity is not None and reading.multiplicity not in flt.multiplicity:
+        return False
+    if flt.match_existence is not None and reading.match_existence not in flt.match_existence:
+        return False
+    if flt.converging and reading.multiplicity not in CONVERGING:
+        return False
+    return True
+
+
+class _FilteredGraph:
+    """Cached per-query filtered adjacency over ``EntityLinkIndex``."""
+
+    def __init__(self, index: EntityLinkIndex, flt: LinkFilter) -> None:
+        self.index = index
+        self.flt = flt
+        self._steps: dict[tuple[int, int], _StepSpec | None] = {}
+        self._out: dict[int, tuple[int, ...]] = {}
+        self._in: dict[int, tuple[int, ...]] = {}
+
+    def step(self, u: int, v: int) -> _StepSpec | None:
+        key = (u, v)
+        if key in self._steps:
+            return self._steps[key]
+        if u in self.flt.avoid or v in self.flt.avoid:
+            self._steps[key] = None
+            return None
+        span = self.index.link_range_for_pair(u, v)
+        if span is None:
+            self._steps[key] = None
+            return None
+        start, stop = span
+        passing: list[EntityLinkReading] = []
+        for ord_ in range(start, stop):
+            for reading in self.index.readings_from(ord_, u):
+                if _reading_matches(reading, self.flt):
+                    passing.append(reading)
+        if not passing:
+            self._steps[key] = None
+            return None
+
+        best_r = min(passing, key=reading_score)
+        mc = multiplicity_class(best_r.multiplicity)
+        best_cost = (1 if mc == 2 else 0, 1 if mc == 1 else 0, 1 if best_r.condition is not None else 0)
+
+        to_one_cond: int | None = None
+        from_one_cond: int | None = None
+        for r in passing:
+            c = 1 if r.condition is not None else 0
+            if r.multiplicity in TO_ONE:
+                to_one_cond = c if to_one_cond is None else min(to_one_cond, c)
+            if r.multiplicity in FROM_ONE:
+                from_one_cond = c if from_one_cond is None else min(from_one_cond, c)
+
+        spec = _StepSpec(
+            total_links=stop - start,
+            readings=tuple(passing),
+            best_cost=best_cost,
+            to_one_cond=to_one_cond,
+            from_one_cond=from_one_cond,
+        )
+        self._steps[key] = spec
+        return spec
+
+    def out_neighbors(self, u: int) -> tuple[int, ...]:
+        hit = self._out.get(u)
+        if hit is not None:
+            return hit
+        if u in self.flt.avoid:
+            self._out[u] = ()
+            return ()
+        partners = self.index.adjacency.get(u)
+        if not partners:
+            self._out[u] = ()
+            return ()
+        result = tuple(v for v in partners if v not in self.flt.avoid and self.step(u, v) is not None)
+        self._out[u] = result
+        return result
+
+    def in_neighbors(self, v: int) -> tuple[int, ...]:
+        hit = self._in.get(v)
+        if hit is not None:
+            return hit
+        if v in self.flt.avoid:
+            self._in[v] = ()
+            return ()
+        partners = self.index.adjacency.get(v)
+        if not partners:
+            self._in[v] = ()
+            return ()
+        result = tuple(u for u in partners if u not in self.flt.avoid and self.step(u, v) is not None)
+        self._in[v] = result
+        return result
+
+    def reverse_bfs_distances(self, goal: int, max_depth: int) -> dict[int, int]:
+        """Minimum directed steps from each entity to ``goal`` (ignoring self-loops)."""
+        if goal in self.flt.avoid:
+            return {}
+        dist: dict[int, int] = {goal: 0}
+        queue: deque[tuple[int, int]] = deque([(goal, 0)])
+        while queue:
+            cur, d = queue.popleft()
+            if d >= max_depth:
+                continue
+            nd = d + 1
+            for prev in self.in_neighbors(cur):
+                if prev == cur or prev in dist:
+                    continue
+                dist[prev] = nd
+                queue.append((prev, nd))
+        return dist
+
+
+# ---- Step materialization & converging forward/backward pass -------------------------------------
+
+
+def _materialize_steps(
+    graph: _FilteredGraph,
+    entities: tuple[int, ...],
+    *,
+    converging: bool,
+) -> tuple[StepResult, ...]:
+    """Hydrate passing links per step, running the converging forward+backward pass when needed."""
+    num_steps = len(entities) - 1
+    specs = [graph.step(entities[i], entities[i + 1]) for i in range(num_steps)]
+    assert all(s is not None for s in specs)
+    typed_specs: list[_StepSpec] = [s for s in specs if s is not None]
+
+    if not converging:
+        out: list[StepResult] = []
+        for i, spec in enumerate(typed_specs):
+            best = min(spec.readings, key=reading_score)
+            distinct_ords = {r.ordinal for r in spec.readings}
+            links = tuple(
+                StepLinkResult(reading=r, is_best=(r == best), phase=None)
+                for r in spec.readings
+            )
+            out.append(
+                StepResult(
+                    from_entity_id=entities[i],
+                    to_entity_id=entities[i + 1],
+                    link_count=len(distinct_ords),
+                    excluded_link_count=spec.total_links - len(distinct_ords),
+                    links=links,
+                )
+            )
+        return tuple(out)
+
+    # Forward pass: which phases can enter step i
+    can_enter_0 = [False] * (num_steps + 1)
+    can_enter_1 = [False] * (num_steps + 1)
+    can_enter_0[0] = True
+    for i, spec in enumerate(typed_specs):
+        has_0 = spec.to_one_cond is not None
+        has_1 = spec.from_one_cond is not None
+        can_enter_0[i + 1] = can_enter_0[i] and has_0
+        can_enter_1[i + 1] = (can_enter_0[i] or can_enter_1[i]) and has_1
+
+    # Backward pass: whether a valid suffix exists starting at step i in phase 0 or phase 1
+    suffix_0 = [False] * (num_steps + 1)
+    suffix_1 = [False] * (num_steps + 1)
+    suffix_0[num_steps] = True
+    suffix_1[num_steps] = True
+    for i in range(num_steps - 1, -1, -1):
+        spec = typed_specs[i]
+        has_0 = spec.to_one_cond is not None
+        has_1 = spec.from_one_cond is not None
+        suffix_0[i] = (has_0 and suffix_0[i + 1]) or (has_1 and suffix_1[i + 1])
+        suffix_1[i] = has_1 and suffix_1[i + 1]
+
+    out = []
+    for i, spec in enumerate(typed_specs):
+        kept: list[tuple[EntityLinkReading, ConvergingPhase]] = []
+        for r in spec.readings:
+            fits_0 = (r.multiplicity in TO_ONE) and can_enter_0[i] and suffix_0[i + 1]
+            fits_1 = (
+                (r.multiplicity in FROM_ONE)
+                and (can_enter_0[i] or can_enter_1[i])
+                and suffix_1[i + 1]
+            )
+            if fits_0 and fits_1:
+                kept.append((r, "either"))
+            elif fits_0:
+                kept.append((r, "to_one"))
+            elif fits_1:
+                kept.append((r, "from_one"))
+        best_r = min((r for r, _ in kept), key=reading_score)
+        distinct_ords = {r.ordinal for r, _ in kept}
+        links = tuple(
+            StepLinkResult(reading=r, is_best=(r == best_r), phase=phase)
+            for r, phase in kept
+        )
+        out.append(
+            StepResult(
+                from_entity_id=entities[i],
+                to_entity_id=entities[i + 1],
+                link_count=len(distinct_ords),
+                excluded_link_count=spec.total_links - len(distinct_ords),
+                links=links,
+            )
+        )
+    return tuple(out)
+
+
+# ---- 1. find_paths (unified A* best-first stream) ------------------------------------------------
+
+
+class _PathStream:
+    """Lazy best-first A* stream of simple routes for one ``PathsQuery``."""
+
+    def __init__(
+        self,
+        index: EntityLinkIndex,
+        query: PathsQuery,
+        cancelled: Cancelled,
+        work_cap: int = WORK_CAP,
+        budget: _WorkBudget | None = None,
+    ) -> None:
+        self.index = index
+        self.query = query
+        self.cancelled = cancelled
+        self.work_cap = work_cap
+        self.budget = budget
+        self.graph = _FilteredGraph(index, query.flt)
+        self.via = query.via
+        self.via_index = {entity: idx for idx, entity in enumerate(query.via)}
+        self.full_mask = (1 << len(query.via)) - 1
+        self.pops = 0
+        self.work_exhausted = False
+        self.exhausted = False
+        self._emitted: set[tuple[int, ...]] = set()
+        self._heap: list[tuple[int, int, int, int, tuple[int, ...], int, int, bool]] = []
+        self._h_cache: dict[tuple[int, int], int | None] = {}
+
+        blocked_nodes = set(query.flt.avoid)
+        if (
+            query.source in blocked_nodes
+            or query.target in blocked_nodes
+            or any(v in blocked_nodes for v in query.via)
+            or query.max_links < len(query.via) + 1
+        ):
+            self.exhausted = True
+            return
+
+        # Precompute reverse BFS distances to target and each via entity.
+        self._dist_to: dict[int, dict[int, int]] = {
+            query.target: self.graph.reverse_bfs_distances(query.target, query.max_links)
+        }
+        for v in query.via:
+            self._dist_to[v] = self.graph.reverse_bfs_distances(v, query.max_links)
+
+        h0 = self._heuristic(query.source, 0)
+        if h0 is None or h0 > query.max_links:
+            self.exhausted = True
+            return
+
+        heapq.heappush(self._heap, (h0, 0, 0, 0, (query.source,), 0, 0, False))
+
+    def _heuristic(self, node: int, mask: int) -> int | None:
+        key = (node, mask)
+        if key in self._h_cache:
+            return self._h_cache[key]
+        if mask == self.full_mask:
+            val = self._dist_to[self.query.target].get(node)
+            self._h_cache[key] = val
+            return val
+        remaining = [v for i, v in enumerate(self.via) if not (mask & (1 << i))]
+        best: int | None = None
+        for perm in itertools.permutations(remaining):
+            d = self._dist_to[perm[0]].get(node)
+            if d is None:
+                continue
+            total = d
+            ok = True
+            for a, b in zip(perm, perm[1:]):
+                seg = self._dist_to[b].get(a)
+                if seg is None:
+                    ok = False
+                    break
+                total += seg
+            if not ok:
+                continue
+            last = self._dist_to[self.query.target].get(perm[-1])
+            if last is None:
+                continue
+            total += last
+            if best is None or total < best:
+                best = total
+        self._h_cache[key] = best
+        return best
+
+    def min_next_steps(self) -> int | None:
+        if not self._heap:
+            return None
+        return self._heap[0][0]
+
+    def __iter__(self) -> Iterator[RouteResult]:
+        return self
+
+    def __next__(self) -> RouteResult:
+        query = self.query
+        graph = self.graph
+        full_mask = self.full_mask
+        via_index = self.via_index
+        converging = query.flt.converging
+        target = query.target
+        max_links = query.max_links
+
+        while self._heap:
+            if (self.pops & 63) == 0:
+                _check_cancelled(self.cancelled)
+            if self.pops >= self.work_cap or (
+                self.budget is not None and self.budget.remaining <= 0
+            ):
+                self.work_exhausted = True
+                self.exhausted = True
+                raise StopIteration
+            self.pops += 1
+            if self.budget is not None:
+                self.budget.consume(1)
+
+            f_steps, unk, m2m, cond, entities, phase, mask, self_used = heapq.heappop(self._heap)
+            u = entities[-1]
+            steps = len(entities) - 1
+
+            if u == target and mask == full_mask:
+                if entities in self._emitted:
+                    continue
+                self._emitted.add(entities)
+                step_results = _materialize_steps(graph, entities, converging=converging)
+                return RouteResult(
+                    entities=entities,
+                    key=(steps, unk, m2m, cond),
+                    steps=step_results,
+                )
+
+            if steps >= max_links:
+                continue
+
+            for v in graph.out_neighbors(u):
+                is_self = v == u
+                if is_self:
+                    if not query.self_links or self_used:
+                        continue
+                    next_mask = mask
+                    next_self_used = True
+                else:
+                    if v in entities:
+                        continue
+                    if v == target and mask != full_mask:
+                        continue
+                    bit = via_index.get(v)
+                    next_mask = mask | (1 << bit) if bit is not None else mask
+                    next_self_used = False
+
+                rem_h = self._heuristic(v, next_mask)
+                if rem_h is None:
+                    continue
+                next_f = steps + 1 + rem_h
+                if next_f > max_links:
+                    continue
+
+                spec = graph.step(u, v)
+                if spec is None:
+                    continue
+
+                next_entities = (*entities, v)
+                if not converging:
+                    d_unk, d_m2m, d_cond = spec.best_cost
+                    heapq.heappush(
+                        self._heap,
+                        (
+                            next_f,
+                            unk + d_unk,
+                            m2m + d_m2m,
+                            cond + d_cond,
+                            next_entities,
+                            0,
+                            next_mask,
+                            next_self_used,
+                        ),
+                    )
+                else:
+                    if phase == 0 and spec.to_one_cond is not None:
+                        heapq.heappush(
+                            self._heap,
+                            (
+                                next_f,
+                                unk,
+                                m2m,
+                                cond + spec.to_one_cond,
+                                next_entities,
+                                0,
+                                next_mask,
+                                next_self_used,
+                            ),
+                        )
+                    if spec.from_one_cond is not None:
+                        heapq.heappush(
+                            self._heap,
+                            (
+                                next_f,
+                                unk,
+                                m2m,
+                                cond + spec.from_one_cond,
+                                next_entities,
+                                1,
+                                next_mask,
+                                next_self_used,
+                            ),
+                        )
+
+        _check_cancelled(self.cancelled)
+        self.exhausted = True
+        raise StopIteration
+
+
+def search_paths(
+    index: EntityLinkIndex,
+    query: PathsQuery,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    cap: int = SCAN_CAP,
+    work_cap: int = WORK_CAP,
+) -> PathsSearchOutcome:
+    """Best-first A* search returning up to ``cap`` routes in exact ranking order."""
+    stream = _PathStream(index, query, cancelled, work_cap=work_cap)
+    results: list[RouteResult] = []
+    lower_bound = False
+    for route in stream:
+        results.append(route)
+        if len(results) >= cap:
+            # Peek if any more routes could exist (conservative: heap non-empty).
+            if stream.min_next_steps() is not None:
+                lower_bound = True
+            break
+    _check_cancelled(cancelled)
+    if stream.work_exhausted:
+        lower_bound = True
+    return PathsSearchOutcome(results=results, lower_bound=lower_bound, work_used=stream.pops)
+
+
+# ---- 2. find_independent_routes ------------------------------------------------------------------
+
+
+def _pair_score_from_ordinals(
+    index: EntityLinkIndex,
+    ordinals: frozenset[int],
+) -> tuple[int, int, int]:
+    """Best-link ``(is_unknown, is_many_to_many, is_conditional)`` across link ordinals on one pair."""
+    best_score: tuple[int, int, int] | None = None
+    best_flags = (0, 0, 0)
+    for ord_ in ordinals:
+        record = index.link(ord_)
+        mc = multiplicity_class(record.multiplicity)
+        hc = 1 if record.condition is not None else 0
+        sc = (mc, hc, ord_)
+        if best_score is None or sc < best_score:
+            best_score = sc
+            best_flags = (1 if mc == 2 else 0, 1 if mc == 1 else 0, hc)
+    return best_flags
+
+
+def _evaluate_leg_combo(
+    index: EntityLinkIndex,
+    participants: tuple[int, ...],
+    combo: tuple[RouteResult, ...],
+) -> tuple[
+    tuple[tuple[tuple[int, int], frozenset[int]], ...],
+    tuple[int, int, int, int, int],
+    tuple[tuple[int, ...], ...],
+    tuple[LegResult, ...],
+]:
+    pair_links: dict[tuple[int, int], set[int]] = {}
+    max_leg_steps = 0
+    legs: list[LegResult] = []
+    for participant, route in zip(participants, combo):
+        max_leg_steps = max(max_leg_steps, len(route.entities) - 1)
+        for step in route.steps:
+            a, b = step.from_entity_id, step.to_entity_id
+            pair = (a, b) if a <= b else (b, a)
+            bucket = pair_links.setdefault(pair, set())
+            for sl in step.links:
+                bucket.add(sl.reading.ordinal)
+        legs.append(
+            LegResult(
+                participant_entity_id=participant,
+                entities=route.entities,
+                steps=route.steps,
+            )
+        )
+
+    sig = tuple(sorted((pair, frozenset(ords)) for pair, ords in pair_links.items()))
+    unk = 0
+    m2m = 0
+    cond = 0
+    for _, ords in sig:
+        u_f, m_f, c_f = _pair_score_from_ordinals(index, ords)
+        unk += u_f
+        m2m += m_f
+        cond += c_f
+
+    key = (len(sig), unk, m2m, cond, max_leg_steps)
+    order_key = tuple(route.entities for route in combo)
+    return sig, key, order_key, tuple(legs)
+
+
+def search_independent_routes(
+    index: EntityLinkIndex,
+    query: IndependentRoutesQuery,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    cap: int = SCAN_CAP,
+    work_cap: int = WORK_CAP,
+) -> IndependentRoutesOutcome:
+    """Combine best-first per-participant leg streams using the exact exclusive-edge bound."""
+    participants = tuple(sorted(query.participants))
+    k = len(participants)
+    local_budget = _WorkBudget(work_cap)
+    streams: list[_PathStream] = []
+    for p in participants:
+        other_parts = frozenset(q for q in participants if q != p)
+        leg_flt = replace(query.flt, avoid=query.flt.avoid | other_parts)
+        leg_query = PathsQuery(
+            source=query.source,
+            target=query.target,
+            max_links=query.max_links,
+            via=(p,),
+            flt=leg_flt,
+            self_links=query.self_links,
+        )
+        streams.append(
+            _PathStream(index, leg_query, cancelled, work_cap=work_cap, budget=local_budget)
+        )
+
+    legs_per_part: list[list[RouteResult]] = [[] for _ in range(k)]
+    # Prime each participant stream with at least 1 leg so we know immediately if any is empty.
+    for i, stream in enumerate(streams):
+        _check_cancelled(cancelled)
+        try:
+            legs_per_part[i].append(next(stream))
+        except StopIteration:
+            pass
+
+    if any(not lst for lst in legs_per_part):
+        return IndependentRoutesOutcome(
+            results=[],
+            lower_bound=any(s.work_exhausted for s in streams),
+            work_used=local_budget.used,
+        )
+
+    # Merged map: sig -> [key, order_key, legs, alt_count]
+    merged: dict[
+        tuple[tuple[tuple[int, int], frozenset[int]], ...],
+        list[Any],
+    ] = {}
+    # Max-heap of `-distinct_pairs` of size <= cap for O(1) exact cutoff checks.
+    # Because `distinct_pairs == len(sig)` is invariant per signature, updates only occur on new sigs.
+    cutoff_heap: list[int] = []
+    work_ops = 0
+    lower_bound = False
+
+    def record_combo(combo: tuple[RouteResult, ...]) -> None:
+        nonlocal work_ops
+        work_ops += 1
+        local_budget.consume(1)
+        sig, key, order_key, legs = _evaluate_leg_combo(index, participants, combo)
+        existing = merged.get(sig)
+        if existing is None:
+            merged[sig] = [key, order_key, legs, 0]
+            d_pairs = key[0]
+            if len(cutoff_heap) < cap:
+                heapq.heappush(cutoff_heap, -d_pairs)
+            elif d_pairs < -cutoff_heap[0]:
+                heapq.heapreplace(cutoff_heap, -d_pairs)
+        else:
+            existing[3] += 1
+            if (key, order_key) < (existing[0], existing[1]):
+                existing[0] = key
+                existing[1] = order_key
+                existing[2] = legs
+
+    # Seed with the initial (0, 0, ...) combination
+    record_combo(tuple(lst[0] for lst in legs_per_part))
+
+    # Expand streams in ascending next-leg step order.
+    while True:
+        _check_cancelled(cancelled)
+
+        # Pick the non-exhausted stream with the smallest min_next_steps.
+        best_i: int | None = None
+        best_next_steps: int | None = None
+        for i, stream in enumerate(streams):
+            if stream.exhausted:
+                continue
+            ms = stream.min_next_steps()
+            if ms is None:
+                stream.exhausted = True
+                continue
+            if best_next_steps is None or ms < best_next_steps:
+                best_next_steps = ms
+                best_i = i
+
+        if best_i is None:
+            break
+
+        # Exact stopping bound when cap is already reached:
+        # Every leg of stream `best_i` has >= best_next_steps edges, and the other (k-1)
+        # participants each have >= 2 exclusive incident edges -> distinct_pairs >= best_next_steps + 2*(k-1).
+        if len(cutoff_heap) >= cap:
+            cutoff_distinct = -cutoff_heap[0]
+            assert best_next_steps is not None
+            if best_next_steps + 2 * (k - 1) > cutoff_distinct:
+                lower_bound = True
+                break
+
+        if local_budget.remaining <= 0:
+            lower_bound = True
+            break
+
+        try:
+            new_leg = next(streams[best_i])
+        except StopIteration:
+            continue
+
+        # Combine new_leg with all previously read legs of the other participants.
+        other_lists = [
+            [new_leg] if idx == best_i else legs_per_part[idx]
+            for idx in range(k)
+        ]
+        legs_per_part[best_i].append(new_leg)
+
+        for combo in itertools.product(*other_lists):
+            if (work_ops & 63) == 0:
+                _check_cancelled(cancelled)
+            if local_budget.remaining <= 0:
+                lower_bound = True
+                break
+            record_combo(combo)
+
+    if any(s.work_exhausted for s in streams):
+        lower_bound = True
+
+    all_results = [
+        IndependentRouteResult(
+            distinct_pair_count=entry[0][0],
+            alternative_leg_sets=entry[3],
+            key=entry[0],
+            order_key=entry[1],
+            legs=entry[2],
+        )
+        for entry in merged.values()
+    ]
+    all_results.sort(key=lambda r: (r.key, r.order_key))
+    if len(all_results) > cap:
+        all_results = all_results[:cap]
+        lower_bound = True
+
+    return IndependentRoutesOutcome(
+        results=all_results,
+        lower_bound=lower_bound,
+        work_used=local_budget.used,
     )
 
 
-def relaxation_candidates(query: PathQuery, max_links_limit: int) -> list[tuple[dict, PathQuery]]:
-    """Single filter changes that can widen the result, as request changes and queries."""
-    out: list[tuple[dict, PathQuery]] = []
+# ---- 3. find_connecting_subgraphs ----------------------------------------------------------------
+
+
+def _is_connected_and_valid_unnamed(
+    members: tuple[int, ...],
+    extra: tuple[int, ...],
+    adj: dict[int, set[int]],
+) -> bool:
+    member_set = set(members)
+    for u in extra:
+        deg = sum(1 for v in adj.get(u, ()) if v in member_set)
+        if deg < 2:
+            return False
+    start = members[0]
+    seen = {start}
+    queue: deque[int] = deque([start])
+    while queue:
+        cur = queue.popleft()
+        for nxt in adj.get(cur, ()):
+            if nxt in member_set and nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return len(seen) == len(members)
+
+
+def search_connecting_subgraphs(
+    index: EntityLinkIndex,
+    query: ConnectingSubgraphsQuery,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    cap: int = SCAN_CAP,
+    work_cap: int = WORK_CAP,
+) -> ConnectingSubgraphsOutcome:
+    """Find connected induced subgraphs holding source, target, participants, and <= k_unnamed bridges."""
+    named = (query.source, query.target, *sorted(query.participants))
+    named_set = frozenset(named)
+    if named_set & query.avoid:
+        return ConnectingSubgraphsOutcome(results=[], lower_bound=False)
+
+    flt = LinkFilter(
+        multiplicity=query.multiplicity,
+        condition_none=query.condition_none,
+        avoid=query.avoid,
+    )
+    graph = _FilteredGraph(index, flt)
+
+    # Collect undirected usable non-self neighbors for named entities and their 1-hop neighbors.
+    adj: dict[int, set[int]] = {}
+
+    def neighbors_of(u: int) -> set[int]:
+        hit = adj.get(u)
+        if hit is not None:
+            return hit
+        nbrs = {v for v in graph.out_neighbors(u) if v != u}
+        adj[u] = nbrs
+        return nbrs
+
+    # Map every non-named neighbor of any named entity to the set of named entities it touches.
+    named_touches: dict[int, set[int]] = {}
+    for n in named:
+        _check_cancelled(cancelled)
+        for v in neighbors_of(n):
+            if v not in named_set:
+                named_touches.setdefault(v, set()).add(n)
+
+    one_bridges = sorted(u for u, touched in named_touches.items() if len(touched) >= 2)
+    touching_any = sorted(named_touches)
+
+    # Candidate sets per k
+    candidates_by_k: list[list[tuple[int, ...]]] = [[()]]
+    if query.k_unnamed >= 1:
+        candidates_by_k.append([(u,) for u in one_bridges])
+    if query.k_unnamed >= 2:
+        pair_set: set[tuple[int, int]] = set()
+        # (a) Pairs of 1-entity bridges (even if not directly linked to each other)
+        for a, b in itertools.combinations(one_bridges, 2):
+            pair_set.add((a, b))
+        # (b) Directly linked pairs (u, v) where each touches >= 1 named entity and together >= 2
+        touching_set = set(touching_any)
+        for u in touching_any:
+            _check_cancelled(cancelled)
+            for v in neighbors_of(u):
+                if v > u and v in touching_set:
+                    if len(named_touches[u] | named_touches[v]) >= 2:
+                        pair_set.add((u, v))
+        candidates_by_k.append(sorted(pair_set))
+
+    results: list[ConnectingSubgraphResult] = []
+    work_ops = 0
+    lower_bound = False
+
+    for k_idx, candidates in enumerate(candidates_by_k):
+        if lower_bound:
+            break
+        k_results: list[ConnectingSubgraphResult] = []
+        for extra in candidates:
+            if (work_ops & 63) == 0:
+                _check_cancelled(cancelled)
+            if work_ops >= work_cap:
+                lower_bound = True
+                break
+            work_ops += 1
+
+            members = tuple(sorted(named_set | set(extra)))
+            for m in members:
+                neighbors_of(m)
+            if not _is_connected_and_valid_unnamed(members, extra, adj):
+                continue
+
+            # Induced pairs (a < b) in ascending forward reading
+            member_set = set(members)
+            pairs_list: list[SubgraphPairResult] = []
+            unk = 0
+            m2m = 0
+            cond = 0
+            for a in members:
+                for b in sorted(v for v in adj[a] if v > a and v in member_set):
+                    spec = graph.step(a, b)
+                    if spec is None:
+                        continue
+                    best_r = min(spec.readings, key=reading_score)
+                    mc = multiplicity_class(best_r.multiplicity)
+                    if mc == 2:
+                        unk += 1
+                    elif mc == 1:
+                        m2m += 1
+                    if best_r.condition is not None:
+                        cond += 1
+                    distinct_ords = {r.ordinal for r in spec.readings}
+                    step_links = tuple(
+                        StepLinkResult(reading=r, is_best=(r == best_r), phase=None)
+                        for r in spec.readings
+                    )
+                    pairs_list.append(
+                        SubgraphPairResult(
+                            endpoint_a=a,
+                            endpoint_b=b,
+                            link_count=len(distinct_ords),
+                            excluded_link_count=spec.total_links - len(distinct_ords),
+                            links=step_links,
+                        )
+                    )
+            key = (k_idx, len(pairs_list), unk, m2m, cond)
+            if len(results) >= cap:
+                lower_bound = True
+                break
+            k_results.append(
+                ConnectingSubgraphResult(
+                    entities=members,
+                    unnamed=extra,
+                    key=key,
+                    pairs=tuple(pairs_list),
+                )
+            )
+
+        k_results.sort(key=lambda r: (r.key, r.entities))
+        remaining_slots = cap - len(results)
+        if len(k_results) > remaining_slots:
+            results.extend(k_results[:remaining_slots])
+            lower_bound = True
+            break
+        results.extend(k_results)
+
+    _check_cancelled(cancelled)
+    results.sort(key=lambda r: (r.key, r.entities))
+    return ConnectingSubgraphsOutcome(
+        results=results, lower_bound=lower_bound, work_used=work_ops
+    )
+
+
+# ---- Tie grouping helper -------------------------------------------------------------------------
+
+
+def assign_tie_groups(
+    items: list[Any],
+) -> tuple[list[tuple[int, Any]], int]:
+    """Assign 0-based tie groups by ``item.key`` and return ``(grouped_items, tie_group_count)``."""
+    out: list[tuple[int, Any]] = []
+    group = -1
+    last_key: Any = None
+    for item in items:
+        if item.key != last_key:
+            group += 1
+            last_key = item.key
+        out.append((group, item))
+    return out, group + 1 if out else 0
+
+
+# ---- Single-pass filter_report helpers -----------------------------------------------------------
+
+
+def _route_tags(steps: tuple[StepResult, ...]) -> tuple[bool, bool, bool, bool, bool]:
+    """Tag one unfiltered route for ``(to_one, from_one, converging, always_match, unconditional)``."""
+    to_one = True
+    from_one = True
+    always_match = True
+    unconditional = True
+    can_0 = True
+    can_1 = False
+    for step in steps:
+        readings = [sl.reading for sl in step.links]
+        has_to_one = any(r.multiplicity in TO_ONE for r in readings)
+        has_from_one = any(r.multiplicity in FROM_ONE for r in readings)
+        if not has_to_one:
+            to_one = False
+        if not has_from_one:
+            from_one = False
+        if not any(r.match_existence is MatchExistence.ALWAYS for r in readings):
+            always_match = False
+        if not any(r.condition is None for r in readings):
+            unconditional = False
+        next_0 = can_0 and has_to_one
+        next_1 = (can_0 or can_1) and has_from_one
+        can_0, can_1 = next_0, next_1
+    converging = can_0 or can_1
+    return to_one, from_one, converging, always_match, unconditional
+
+
+def paths_filter_report(
+    index: EntityLinkIndex,
+    query: PathsQuery,
+    cancelled: Cancelled = _never_cancelled,
+) -> PathsFilterReportData:
+    unfiltered_query = replace(
+        query,
+        flt=LinkFilter(avoid=query.flt.avoid),
+    )
+    outcome = search_paths(index, unfiltered_query, cancelled)
+    lb = outcome.lower_bound
+    by_links: Counter[int] = Counter()
+    fewer = 0
+    to_one_n = 0
+    from_one_n = 0
+    conv_n = 0
+    always_n = 0
+    uncond_n = 0
+    through: Counter[int] = Counter()
+
+    for route in outcome.results:
+        n_steps = len(route.steps)
+        by_links[n_steps] += 1
+        if n_steps < query.max_links:
+            fewer += 1
+        ends = {route.entities[0], route.entities[-1]}
+        for mid in set(route.entities[1:-1]) - ends:
+            through[mid] += 1
+        t1, f1, cv, am, uc = _route_tags(route.steps)
+        to_one_n += int(t1)
+        from_one_n += int(f1)
+        conv_n += int(cv)
+        always_n += int(am)
+        uncond_n += int(uc)
+
+    top_through = sorted(through.items(), key=lambda item: (-item[1], item[0]))[:THROUGH_LIMIT]
+    return PathsFilterReportData(
+        unfiltered=Count(len(outcome.results), lb),
+        by_links=dict(sorted(by_links.items())),
+        fewer_links_total=fewer,
+        to_one=Count(to_one_n, lb),
+        from_one=Count(from_one_n, lb),
+        converging=Count(conv_n, lb),
+        always_match=Count(always_n, lb),
+        unconditional=Count(uncond_n, lb),
+        through=top_through,
+    )
+
+
+def independent_routes_filter_report(
+    index: EntityLinkIndex,
+    query: IndependentRoutesQuery,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    cap: int = SCAN_CAP,
+    work_cap: int = WORK_CAP,
+) -> IndependentRoutesFilterReportData:
+    participants = tuple(sorted(query.participants))
+    k = len(participants)
+    # Enumerate each participant's unfiltered legs directly so `leg_counts` reflects the true
+    # unfiltered enumeration count even when another participant has zero legs.
+    leg_lists: list[list[RouteResult]] = []
+    leg_counts: dict[int, int] = {}
+    legs_lb = False
+    for p in participants:
+        other_parts = frozenset(q for q in participants if q != p)
+        leg_query = PathsQuery(
+            source=query.source,
+            target=query.target,
+            max_links=query.max_links,
+            via=(p,),
+            flt=LinkFilter(avoid=query.flt.avoid | other_parts),
+            self_links=query.self_links,
+        )
+        leg_out = search_paths(index, leg_query, cancelled, cap=cap, work_cap=work_cap)
+        leg_lists.append(leg_out.results)
+        leg_counts[p] = len(leg_out.results)
+        legs_lb = legs_lb or leg_out.lower_bound
+
+    if any(not lst for lst in leg_lists):
+        zero = Count(0, legs_lb)
+        return IndependentRoutesFilterReportData(
+            unfiltered=zero,
+            to_one=zero,
+            from_one=zero,
+            converging=zero,
+            always_match=zero,
+            unconditional=zero,
+            leg_counts=leg_counts,
+        )
+
+    # Merge combinations from the precomputed best-first leg lists with exact cutoff & work cap.
+    merged: dict[tuple[tuple[tuple[int, int], frozenset[int]], ...], list[Any]] = {}
+    cutoff_heap: list[int] = []
+    cursors = [1] * k
+    work_ops = 0
+    merge_lb = False
+
+    def record_combo(combo: tuple[RouteResult, ...]) -> None:
+        nonlocal work_ops
+        work_ops += 1
+        sig, key, order_key, legs = _evaluate_leg_combo(index, participants, combo)
+        existing = merged.get(sig)
+        if existing is None:
+            merged[sig] = [key, order_key, legs]
+            d_pairs = key[0]
+            if len(cutoff_heap) < cap:
+                heapq.heappush(cutoff_heap, -d_pairs)
+            elif d_pairs < -cutoff_heap[0]:
+                heapq.heapreplace(cutoff_heap, -d_pairs)
+        elif (key, order_key) < (existing[0], existing[1]):
+            existing[0] = key
+            existing[1] = order_key
+            existing[2] = legs
+
+    record_combo(tuple(lst[0] for lst in leg_lists))
+    while True:
+        _check_cancelled(cancelled)
+        if work_ops >= work_cap:
+            merge_lb = True
+            break
+        best_i: int | None = None
+        best_next_steps: int | None = None
+        for i in range(k):
+            if cursors[i] >= len(leg_lists[i]):
+                continue
+            steps = leg_lists[i][cursors[i]].key[0]
+            if best_next_steps is None or steps < best_next_steps:
+                best_next_steps = steps
+                best_i = i
+        if best_i is None:
+            break
+        if len(cutoff_heap) >= cap:
+            assert best_next_steps is not None
+            if best_next_steps + 2 * (k - 1) > -cutoff_heap[0]:
+                merge_lb = True
+                break
+        new_leg = leg_lists[best_i][cursors[best_i]]
+        other_lists = [
+            [new_leg] if idx == best_i else leg_lists[idx][: cursors[idx]]
+            for idx in range(k)
+        ]
+        cursors[best_i] += 1
+        for combo in itertools.product(*other_lists):
+            if (work_ops & 63) == 0:
+                _check_cancelled(cancelled)
+            record_combo(combo)
+            if work_ops >= work_cap:
+                merge_lb = True
+                break
+
+    all_entries = sorted(merged.values(), key=lambda e: (e[0], e[1]))
+    if len(all_entries) > cap:
+        all_entries = all_entries[:cap]
+        merge_lb = True
+
+    lb = legs_lb or merge_lb
+    to_one_n = 0
+    from_one_n = 0
+    conv_n = 0
+    always_n = 0
+    uncond_n = 0
+
+    for entry in all_entries:
+        all_t1 = True
+        all_f1 = True
+        all_cv = True
+        all_am = True
+        all_uc = True
+        for leg in entry[2]:
+            t1, f1, cv, am, uc = _route_tags(leg.steps)
+            all_t1 = all_t1 and t1
+            all_f1 = all_f1 and f1
+            all_cv = all_cv and cv
+            all_am = all_am and am
+            all_uc = all_uc and uc
+        to_one_n += int(all_t1)
+        from_one_n += int(all_f1)
+        conv_n += int(all_cv)
+        always_n += int(all_am)
+        uncond_n += int(all_uc)
+
+    return IndependentRoutesFilterReportData(
+        unfiltered=Count(len(all_entries), lb),
+        to_one=Count(to_one_n, lb),
+        from_one=Count(from_one_n, lb),
+        converging=Count(conv_n, lb),
+        always_match=Count(always_n, lb),
+        unconditional=Count(uncond_n, lb),
+        leg_counts=leg_counts,
+    )
+
+
+def connecting_subgraphs_filter_report(
+    index: EntityLinkIndex,
+    query: ConnectingSubgraphsQuery,
+    cancelled: Cancelled = _never_cancelled,
+) -> ConnectingSubgraphsFilterReportData:
+    unfiltered_query = replace(query, multiplicity=None, condition_none=False)
+    outcome = search_connecting_subgraphs(index, unfiltered_query, cancelled)
+    lb = outcome.lower_bound
+    uncond_n = 0
+    for item in outcome.results:
+        if all(any(sl.reading.condition is None for sl in pair.links) for pair in item.pairs):
+            uncond_n += 1
+    return ConnectingSubgraphsFilterReportData(
+        unfiltered=Count(len(outcome.results), lb),
+        unconditional=Count(uncond_n, lb),
+    )
+
+
+# ---- Relaxations (within-method and cross-method, §5.3.4) ----------------------------------------
+
+
+def _should_keep_within(rel_total: int, main_total: int) -> bool:
+    return rel_total > main_total
+
+
+def _within_cap(main_total: int) -> int:
+    if main_total >= SCAN_CAP:
+        return 0
+    return min(SCAN_CAP, max(RELAXATION_CAP, main_total + 1))
+
+
+def _id_of(index: EntityLinkIndex, entity_id: int) -> str:
+    return index.identity_of(entity_id).identity_id
+
+
+def paths_relaxations(
+    index: EntityLinkIndex,
+    query: PathsQuery,
+    main_total: int,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    sweep_work_cap: int = RELAXATION_SWEEP_WORK_CAP,
+) -> list[RelaxationOutcome]:
+    cap = _within_cap(main_total)
+    budget = _WorkBudget(sweep_work_cap)
+    flt = query.flt
+    out: list[RelaxationOutcome] = []
+
+    def try_within(change: dict[str, Any], relaxed: PathsQuery) -> None:
+        if cap <= 0:
+            return
+        sub_cap = budget.sub_cap()
+        if sub_cap <= 0:
+            return
+        res = search_paths(index, relaxed, cancelled, cap=cap, work_cap=sub_cap)
+        budget.consume(res.work_used)
+        if _should_keep_within(len(res.results), main_total):
+            out.append(RelaxationOutcome(None, change, len(res.results), res.lower_bound))
+
+    if flt.multiplicity is not None:
+        if not flt.converging and flt.multiplicity <= TO_ONE:
+            widened = flt.multiplicity | {Multiplicity.ONE_TO_MANY}
+            try_within(
+                {"multiplicity": sorted(m.value for m in widened), "order": "converging"},
+                replace(query, flt=replace(flt, multiplicity=widened, converging=True)),
+            )
+        try_within(
+            {"multiplicity": None, "order": "any"} if flt.converging else {"multiplicity": None},
+            replace(query, flt=replace(flt, multiplicity=None, converging=False)),
+        )
+    elif flt.converging:
+        try_within(
+            {"order": "any"},
+            replace(query, flt=replace(flt, converging=False)),
+        )
+
+    if flt.match_existence is not None:
+        try_within(
+            {"match_existence": None},
+            replace(query, flt=replace(flt, match_existence=None)),
+        )
+    if flt.condition_none:
+        try_within(
+            {"condition": "any"},
+            replace(query, flt=replace(flt, condition_none=False)),
+        )
+    for avoided in sorted(flt.avoid):
+        rest = flt.avoid - {avoided}
+        try_within(
+            {"avoid_identity_ids": [_id_of(index, e) for e in sorted(rest)]},
+            replace(query, flt=replace(flt, avoid=rest)),
+        )
+    if query.via:
+        for dropped in query.via:
+            rest_via = tuple(v for v in query.via if v != dropped)
+            try_within(
+                {"via_identity_ids": [_id_of(index, e) for e in rest_via]},
+                replace(query, via=rest_via),
+            )
+    if not query.self_links:
+        try_within(
+            {"self_links": True},
+            replace(query, self_links=True),
+        )
+    if query.max_links < MAX_PATH_LINKS:
+        try_within(
+            {"max_links": query.max_links + 1},
+            replace(query, max_links=query.max_links + 1),
+        )
+
+    # Cross-method relaxations when 2–3 via entities are present
+    if 2 <= len(query.via) <= 3:
+        parts = tuple(sorted(query.via))
+        part_ids = [_id_of(index, e) for e in parts]
+
+        sub_cap = budget.sub_cap()
+        if sub_cap > 0:
+            ir_query = IndependentRoutesQuery(
+                source=query.source,
+                target=query.target,
+                participants=parts,
+                max_links=max(2, query.max_links),
+                flt=flt,
+                self_links=query.self_links,
+            )
+            ir_res = search_independent_routes(
+                index, ir_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap
+            )
+            budget.consume(ir_res.work_used)
+            if ir_res.results:
+                out.append(
+                    RelaxationOutcome(
+                        "graph.find_independent_routes",
+                        {"participant_identity_ids": part_ids},
+                        len(ir_res.results),
+                        ir_res.lower_bound,
+                    )
+                )
+
+        sub_cap = budget.sub_cap()
+        if sub_cap > 0:
+            sg_mult = flt.multiplicity if is_symmetric_multiplicities(flt.multiplicity) else None
+            sg_query = ConnectingSubgraphsQuery(
+                source=query.source,
+                target=query.target,
+                participants=parts,
+                k_unnamed=0,
+                multiplicity=sg_mult,
+                condition_none=flt.condition_none,
+                avoid=flt.avoid,
+            )
+            sg_res = search_connecting_subgraphs(
+                index, sg_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap
+            )
+            budget.consume(sg_res.work_used)
+            if sg_res.results:
+                sg_change: dict[str, Any] = {"participant_identity_ids": part_ids, "k_unnamed": 0}
+                if flt.multiplicity is not None and sg_mult is None:
+                    sg_change["multiplicity"] = None
+                if flt.match_existence is not None:
+                    sg_change["match_existence"] = None
+                if flt.converging:
+                    sg_change["order"] = "any"
+                out.append(
+                    RelaxationOutcome(
+                        "graph.find_connecting_subgraphs",
+                        sg_change,
+                        len(sg_res.results),
+                        sg_res.lower_bound,
+                    )
+                )
+
+    return out
+
+
+def independent_routes_relaxations(
+    index: EntityLinkIndex,
+    query: IndependentRoutesQuery,
+    main_total: int,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    sweep_work_cap: int = RELAXATION_SWEEP_WORK_CAP,
+) -> list[RelaxationOutcome]:
+    cap = _within_cap(main_total)
+    budget = _WorkBudget(sweep_work_cap)
+    flt = query.flt
+    parts = tuple(sorted(query.participants))
+    out: list[RelaxationOutcome] = []
+
+    def try_within(change: dict[str, Any], relaxed: IndependentRoutesQuery) -> None:
+        if cap <= 0:
+            return
+        sub_cap = budget.sub_cap()
+        if sub_cap <= 0:
+            return
+        res = search_independent_routes(index, relaxed, cancelled, cap=cap, work_cap=sub_cap)
+        budget.consume(res.work_used)
+        if _should_keep_within(len(res.results), main_total):
+            out.append(RelaxationOutcome(None, change, len(res.results), res.lower_bound))
+
+    if flt.multiplicity is not None:
+        if not flt.converging and flt.multiplicity <= TO_ONE:
+            widened = flt.multiplicity | {Multiplicity.ONE_TO_MANY}
+            try_within(
+                {"multiplicity": sorted(m.value for m in widened), "order": "converging"},
+                replace(query, flt=replace(flt, multiplicity=widened, converging=True)),
+            )
+        try_within(
+            {"multiplicity": None, "order": "any"} if flt.converging else {"multiplicity": None},
+            replace(query, flt=replace(flt, multiplicity=None, converging=False)),
+        )
+    elif flt.converging:
+        try_within(
+            {"order": "any"},
+            replace(query, flt=replace(flt, converging=False)),
+        )
+
+    if flt.match_existence is not None:
+        try_within(
+            {"match_existence": None},
+            replace(query, flt=replace(flt, match_existence=None)),
+        )
+    if flt.condition_none:
+        try_within(
+            {"condition": "any"},
+            replace(query, flt=replace(flt, condition_none=False)),
+        )
+    for avoided in sorted(flt.avoid):
+        rest = flt.avoid - {avoided}
+        try_within(
+            {"avoid_identity_ids": [_id_of(index, e) for e in sorted(rest)]},
+            replace(query, flt=replace(flt, avoid=rest)),
+        )
+    if len(parts) == 3:
+        for dropped in parts:
+            rest_parts = tuple(p for p in parts if p != dropped)
+            try_within(
+                {"participant_identity_ids": [_id_of(index, e) for e in rest_parts]},
+                replace(query, participants=rest_parts),
+            )
+    if not query.self_links:
+        try_within(
+            {"self_links": True},
+            replace(query, self_links=True),
+        )
+    if query.max_links < MAX_PATH_LINKS:
+        try_within(
+            {"max_links": query.max_links + 1},
+            replace(query, max_links=query.max_links + 1),
+        )
+
+    # Cross-method relaxations
+    if len(parts) == 2:
+        for kept in parts:
+            sub_cap = budget.sub_cap()
+            if sub_cap <= 0:
+                break
+            fp_query = PathsQuery(
+                source=query.source,
+                target=query.target,
+                max_links=query.max_links,
+                via=(kept,),
+                flt=flt,
+                self_links=query.self_links,
+            )
+            fp_res = search_paths(index, fp_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap)
+            budget.consume(fp_res.work_used)
+            if fp_res.results:
+                out.append(
+                    RelaxationOutcome(
+                        "graph.find_paths",
+                        {"via_identity_ids": [_id_of(index, kept)]},
+                        len(fp_res.results),
+                        fp_res.lower_bound,
+                    )
+                )
+
+    sub_cap = budget.sub_cap()
+    if sub_cap > 0:
+        sg_mult = flt.multiplicity if is_symmetric_multiplicities(flt.multiplicity) else None
+        sg_query = ConnectingSubgraphsQuery(
+            source=query.source,
+            target=query.target,
+            participants=parts,
+            k_unnamed=0,
+            multiplicity=sg_mult,
+            condition_none=flt.condition_none,
+            avoid=flt.avoid,
+        )
+        sg_res = search_connecting_subgraphs(
+            index, sg_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap
+        )
+        budget.consume(sg_res.work_used)
+        if sg_res.results:
+            sg_change: dict[str, Any] = {
+                "participant_identity_ids": [_id_of(index, e) for e in parts],
+                "k_unnamed": 0,
+            }
+            if flt.multiplicity is not None and sg_mult is None:
+                sg_change["multiplicity"] = None
+            if flt.match_existence is not None:
+                sg_change["match_existence"] = None
+            if flt.converging:
+                sg_change["order"] = "any"
+            out.append(
+                RelaxationOutcome(
+                    "graph.find_connecting_subgraphs",
+                    sg_change,
+                    len(sg_res.results),
+                    sg_res.lower_bound,
+                )
+            )
+
+    return out
+
+
+def connecting_subgraphs_relaxations(
+    index: EntityLinkIndex,
+    query: ConnectingSubgraphsQuery,
+    main_total: int,
+    cancelled: Cancelled = _never_cancelled,
+    *,
+    sweep_work_cap: int = RELAXATION_SWEEP_WORK_CAP,
+) -> list[RelaxationOutcome]:
+    cap = _within_cap(main_total)
+    budget = _WorkBudget(sweep_work_cap)
+    parts = tuple(sorted(query.participants))
+    out: list[RelaxationOutcome] = []
+
+    def try_within(change: dict[str, Any], relaxed: ConnectingSubgraphsQuery) -> None:
+        if cap <= 0:
+            return
+        sub_cap = budget.sub_cap()
+        if sub_cap <= 0:
+            return
+        res = search_connecting_subgraphs(index, relaxed, cancelled, cap=cap, work_cap=sub_cap)
+        budget.consume(res.work_used)
+        if _should_keep_within(len(res.results), main_total):
+            out.append(RelaxationOutcome(None, change, len(res.results), res.lower_bound))
+
     if query.multiplicity is not None:
-        if not query.converging and query.multiplicity <= TO_ONE:
-            widened = query.multiplicity | {Multiplicity.ONE_TO_MANY}
-            out.append(({"multiplicity": sorted(m.value for m in widened), "order": "converging"},
-                        replace(query, multiplicity=widened, converging=True)))
-        out.append(({"multiplicity": None, "order": "any"}, replace(query, multiplicity=None, converging=False)))
-    elif query.converging:
-        out.append(({"order": "any"}, replace(query, converging=False)))
-    if query.match_existence is not None:
-        out.append(({"match_existence": None}, replace(query, match_existence=None)))
+        try_within({"multiplicity": None}, replace(query, multiplicity=None))
+    if query.condition_none:
+        try_within({"condition": "any"}, replace(query, condition_none=False))
     for avoided in sorted(query.avoid):
         rest = query.avoid - {avoided}
-        out.append(({"avoid_identity_ids": sorted(rest)}, replace(query, avoid=rest)))
-    if query.stated_only:
-        out.append(({"link_kinds": "all"}, replace(query, stated_only=False)))
-    if query.participants and query.closed:
-        if query.k_unnamed < 2:
-            out.append(({"k_unnamed": query.k_unnamed + 1}, replace(query, k_unnamed=query.k_unnamed + 1)))
-        out.append(({"participation": "legs", "k_unnamed": 0}, replace(query, closed=False, k_unnamed=0)))
-    elif query.participants:
-        cleared = {"participation": "closed", "multiplicity": None, "order": "any", "match_existence": None}
-        closed = replace(query, closed=True, multiplicity=None, converging=False, match_existence=None)
-        out.append(({**cleared, "k_unnamed": 0}, closed))
-        out.append(({**cleared, "k_unnamed": 1}, replace(closed, k_unnamed=1)))
-    if not query.closed:
-        if not query.self_links:
-            out.append(({"self_links": True}, replace(query, self_links=True)))
-        if query.exclude_restatements:
-            out.append(({"exclude_restatements": False}, replace(query, exclude_restatements=False)))
-        if query.max_links < max_links_limit:
-            out.append(({"max_links": query.max_links + 1}, replace(query, max_links=query.max_links + 1)))
+        try_within(
+            {"avoid_identity_ids": [_id_of(index, e) for e in sorted(rest)]},
+            replace(query, avoid=rest),
+        )
+    if query.k_unnamed < 2:
+        try_within(
+            {"k_unnamed": query.k_unnamed + 1},
+            replace(query, k_unnamed=query.k_unnamed + 1),
+        )
+
+    # Cross-method relaxations
+    base_flt = LinkFilter(
+        multiplicity=query.multiplicity,
+        condition_none=query.condition_none,
+        avoid=query.avoid,
+    )
+    part_ids = [_id_of(index, e) for e in parts]
+
+    if 2 <= len(parts) <= 3:
+        sub_cap = budget.sub_cap()
+        if sub_cap > 0:
+            ir_query = IndependentRoutesQuery(
+                source=query.source,
+                target=query.target,
+                participants=parts,
+                max_links=2,
+                flt=base_flt,
+                self_links=False,
+            )
+            ir_res = search_independent_routes(
+                index, ir_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap
+            )
+            budget.consume(ir_res.work_used)
+            if ir_res.results:
+                out.append(
+                    RelaxationOutcome(
+                        "graph.find_independent_routes",
+                        {"participant_identity_ids": part_ids},
+                        len(ir_res.results),
+                        ir_res.lower_bound,
+                    )
+                )
+
+    sub_cap = budget.sub_cap()
+    if sub_cap > 0:
+        fp_max_links = max(2, len(parts) + 1)
+        fp_query = PathsQuery(
+            source=query.source,
+            target=query.target,
+            max_links=fp_max_links,
+            via=parts,
+            flt=base_flt,
+            self_links=False,
+        )
+        fp_res = search_paths(index, fp_query, cancelled, cap=RELAXATION_CAP, work_cap=sub_cap)
+        budget.consume(fp_res.work_used)
+        if fp_res.results:
+            fp_change: dict[str, Any] = {"via_identity_ids": part_ids}
+            if fp_max_links > 2:
+                fp_change["max_links"] = fp_max_links
+            out.append(
+                RelaxationOutcome(
+                    "graph.find_paths",
+                    fp_change,
+                    len(fp_res.results),
+                    fp_res.lower_bound,
+                )
+            )
+
     return out

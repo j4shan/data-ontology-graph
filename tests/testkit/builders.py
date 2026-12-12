@@ -31,11 +31,13 @@ def definition(
     total: bool | str = True,
     conforms: bool | str = "unknown",
     identity_id: str = "device",
+    expression: str | None = None,
 ) -> EntityDefinition:
     """An entity definition whose claims default to the least committal values."""
     return EntityDefinition(
         identity_id=identity_id,
         dataset_columns=columns or ["id"],
+        expression=expression,
         entity_universe=universe,
         unique=unique,
         total=total,
@@ -82,8 +84,10 @@ def role(identity: str, column: str | None = None, unique: bool = False) -> Enti
     )
 
 
-def fanout_service(size: int = 210) -> GraphReadService:
-    """One synthetic catalog, including repeated roles and histogram groups beyond the top 20."""
+def fanout_service(size: int = 210, **service_kwargs) -> GraphReadService:
+    """One synthetic catalog, including repeated roles and target entities beyond 20."""
+    from data_ontology_graph.service.read import GraphReadService
+
     specs = [(SEED, [role(TENANT, unique=True), role("source_only")])]
     for i in range(size):
         definitions = [role(TENANT)]
@@ -96,30 +100,46 @@ def fanout_service(size: int = 210) -> GraphReadService:
         if i < 30:
             definitions.append(role(f"kind_{i:02}"))
         specs.append((f"fanout:n{i:04}", definitions))
-    nodes = [DatasetNode(
-        node_id=name, descriptor={"qualified_name": name, "display_name": name},
-        accessor={"kind": "fixture", "endpoint": "fanout", "properties": {"object": name}},
-        grain="unknown", entity_definitions=definitions,
-        columns=[{"name": column} for column in sorted({c for d in definitions for c in d.dataset_columns})],
-    ) for name, definitions in specs]
-    identities = sorted({d.identity_id for node in nodes for d in node.entity_definitions} | {"unused"})
-    return GraphReadService(GraphSnapshot(
-        version="2026-11-01T00:00:00Z", nodes=nodes,
-        logical_identities=[{"identity_id": identity, "name": identity} for identity in identities],
-    ))
+    nodes = [
+        DatasetNode(
+            node_id=name,
+            qualified_name=name,
+            accessor={"kind": "fixture", "endpoint": "fanout", "properties": {"object": name}},
+            grain="unknown",
+            entity_definitions=definitions,
+            columns=[
+                {"name": column}
+                for column in sorted({c for d in definitions for c in d.dataset_columns})
+            ],
+        )
+        for name, definitions in specs
+    ]
+    identities = sorted(
+        {d.identity_id for node in nodes for d in node.entity_definitions} | {"unused"}
+    )
+    return GraphReadService(
+        GraphSnapshot(
+            version="2026-11-01T00:00:00Z",
+            nodes=nodes,
+            logical_identities=[{"identity_id": identity, "name": identity} for identity in identities],
+        ),
+        **service_kwargs,
+    )
 
 
-def with_roles(size: int = 5) -> GraphReadService:
+def with_roles(size: int = 5, **service_kwargs) -> GraphReadService:
     """The fan-out catalog with a second tenant role and a channel role on ``fanout:n0000``."""
+    from data_ontology_graph.service.read import GraphReadService
+
     snapshot = fanout_service(size).index.snapshot
     node = next(node for node in snapshot.nodes if node.node_id == "fanout:n0000")
     node.columns.extend([ColumnMetadata(name="tenant_alias"), ColumnMetadata(name="channel_id")])
-    node.entity_definitions.extend([
-        role(TENANT, "tenant_alias", unique=True), role("channel", "channel_id"),
-    ])
+    node.entity_definitions.extend(
+        [role(TENANT, "tenant_alias", unique=True), role("channel", "channel_id")]
+    )
     payload = snapshot.model_dump()
     payload["logical_identities"].append({"identity_id": "channel", "name": "Channel"})
-    return GraphReadService(GraphSnapshot.model_validate(payload))
+    return GraphReadService(GraphSnapshot.model_validate(payload), **service_kwargs)
 
 
 UNIQUE = {
@@ -133,13 +153,9 @@ UNIQUE = {
 
 
 def topology_service(names, links, **kwargs) -> GraphReadService:
-    """Small topologies built from the lending fixture's account dataset.
+    """Small topologies built from the lending fixture's account dataset."""
+    from data_ontology_graph.service.read import GraphReadService
 
-    Each link joins its two datasets on a logical entity of its own, so a path passes through a
-    dataset by arriving on one link's entity definition and leaving on another's. A link's
-    multiplicities come from the `unique` claims of its two entity definitions, and every
-    entity definition is `total`, conforming, and `complete`, so match existence is `always`.
-    """
     snapshot = snapshot_of()
     template = next(node for node in snapshot.nodes if node.node_id == "sqlite:lending.account")
     template_definition = next(d for d in template.entity_definitions if d.identity_id == "account_identity")
@@ -185,49 +201,134 @@ def topology_service(names, links, **kwargs) -> GraphReadService:
 def same_dataset_service(tmp_path: Path, *, site: bool = False) -> GraphReadService:
     """A link table holding two device definitions, beside the device dataset.
 
-    With ``site``, a device-site dataset also defines a site logical entity, so a path can take
-    the device self step on the link table and then move on to the site.
+    With ``site``, a device-site dataset also defines a site logical entity and stated links
+    connect ``device`` to itself and to ``site``.
     """
-    accessor = lambda name: {"kind": "sqlite", "endpoint": "/d.db", "properties": {
-        "host": "h", "schema": "main", "object": name}}
+    from data_ontology_graph.service.read import GraphReadService
+
+    accessor = lambda name: {
+        "kind": "sqlite",
+        "endpoint": "/d.db",
+        "properties": {"host": "h", "schema": "main", "object": name},
+    }
     device = lambda columns, **claims: {
-        "identity_id": "device", "dataset_columns": columns, **claims}
-    payload = {
+        "identity_id": "device",
+        "dataset_columns": columns,
+        **claims,
+    }
+    payload: dict = {
         "schema_version": "1",
         "logical_identities": {"device": {"name": "Device"}},
+        "entity_relationships": [
+            {
+                "endpoints": ["device", "device"],
+                "links": [
+                    {
+                        "relation": "connects to",
+                        "labels": ["source device", "target device"],
+                        "multiplicity": "many:many",
+                        "match_existence": ["optional", "optional"],
+                        "pivots": [
+                            {
+                                "node_id": "net.device_link",
+                                "definitions": [["device_a"], ["device_b"]],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
         "nodes": [
-            {"node_id": "net.device", "descriptor": {"qualified_name": "net.main.device",
-                                                     "display_name": "device"},
-             "accessor": accessor("device"),
-             "grain": {"components": [{"identity_id": "device", "dataset_columns": ["device_id"]}]},
-             "columns": [{"name": "device_id"}],
-             "entity_definitions": [device(["device_id"], entity_universe="complete",
-                                           unique=True, total=True, conforms=True)]},
-            {"node_id": "net.device_link", "descriptor": {"qualified_name": "net.main.device_link",
-                                                          "display_name": "device_link"},
-             "accessor": accessor("device_link"), "grain": "unknown",
-             "columns": [{"name": "device_a", "description": "source device"},
-                         {"name": "device_b", "description": "target device"}],
-             "entity_definitions": [
-                 device(["device_a"], entity_universe="partial", unique=False, total=True,
-                        conforms=True),
-                 device(["device_b"], entity_universe="partial", unique=False, total=False,
-                        conforms=True),
-             ]},
+            {
+                "node_id": "net.device",
+                "qualified_name": "net.main.device",
+                "accessor": accessor("device"),
+                "grain": {"columns": ["device_id"]},
+                "columns": [{"name": "device_id"}],
+                "entity_definitions": [
+                    device(
+                        ["device_id"],
+                        entity_universe="complete",
+                        unique=True,
+                        total=True,
+                        conforms=True,
+                    )
+                ],
+            },
+            {
+                "node_id": "net.device_link",
+                "qualified_name": "net.main.device_link",
+                "accessor": accessor("device_link"),
+                "grain": "unknown",
+                "columns": [
+                    {"name": "device_a", "description": "source device"},
+                    {"name": "device_b", "description": "target device"},
+                ],
+                "entity_definitions": [
+                    device(
+                        ["device_a"],
+                        entity_universe="partial",
+                        unique=False,
+                        total=True,
+                        conforms=True,
+                    ),
+                    device(
+                        ["device_b"],
+                        entity_universe="partial",
+                        unique=False,
+                        total=False,
+                        conforms=True,
+                    ),
+                ],
+            },
         ],
     }
     if site:
         payload["logical_identities"]["site"] = {"name": "Site"}
-        payload["nodes"].append({
-            "node_id": "net.device_site",
-            "descriptor": {"qualified_name": "net.main.device_site", "display_name": "device_site"},
-            "accessor": accessor("device_site"), "grain": "unknown",
-            "columns": [{"name": "device_id"}, {"name": "site_id"}],
-            "entity_definitions": [
-                device(["device_id"], entity_universe="partial", unique=True, total=True, conforms=True),
-                {"identity_id": "site", "dataset_columns": ["site_id"], "entity_universe": "partial",
-                 "unique": False, "total": True, "conforms": True},
-            ]})
+        payload["entity_relationships"].append(
+            {
+                "endpoints": ["device", "site"],
+                "links": [
+                    {
+                        "relation": "is installed at",
+                        "multiplicity": "many:1",
+                        "match_existence": ["always", "optional"],
+                        "pivots": [
+                            {
+                                "node_id": "net.device_site",
+                                "definitions": [["device_id"], ["site_id"]],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        payload["nodes"].append(
+            {
+                "node_id": "net.device_site",
+                "qualified_name": "net.main.device_site",
+                "accessor": accessor("device_site"),
+                "grain": "unknown",
+                "columns": [{"name": "device_id"}, {"name": "site_id"}],
+                "entity_definitions": [
+                    device(
+                        ["device_id"],
+                        entity_universe="partial",
+                        unique=True,
+                        total=True,
+                        conforms=True,
+                    ),
+                    {
+                        "identity_id": "site",
+                        "dataset_columns": ["site_id"],
+                        "entity_universe": "partial",
+                        "unique": False,
+                        "total": True,
+                        "conforms": True,
+                    },
+                ],
+            }
+        )
     path = tmp_path / "devices.yaml"
     path.write_text(yaml.safe_dump(payload), encoding="utf-8")
     return GraphReadService(build_snapshot_from_yaml(path)[0])
