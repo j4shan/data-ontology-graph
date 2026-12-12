@@ -82,6 +82,8 @@ The term "pivot" is defined only in the system design, but it appears in agent-f
 | `src/data_ontology_graph/service/read.py:476` `_link_claims` | Dataset pivots are collapsed into deduplicated `multiplicities` and `match_existences` sets, losing which dataset gave which value, next to a separate `stated` block. |
 | `src/data_ontology_graph/service/search.py:237–248, 305` | `display_name`, dataset and column `synonyms`, and `tags` are read only to build search entries and labels; elsewhere they are passed through in the `full` detail level (`service/views.py:52`). |
 | `src/data_ontology_graph/service/read.py:816–828` `_column_matches` | `get_dataset` `column_query` matches a column's `name`, `description`, `value_description` and `synonyms`. |
+| `src/data_ontology_graph/query/entity_paths.py:287–322, 455–463` | Path enumeration runs depth first in neighbour-ID order, stops at 20,000 raw chains, and only then filters and ranks, so a page can omit a better route than the ones it ranks first. |
+| `entity_paths.py:350–366` | Participant searches filter the source-to-target routes for those through a participant, and independent legs keep each participant's 10 shortest legs before they are combined and ranked. |
 | `src/data_ontology_graph/model/dataset.py:255–269` | Grain components are checked against definitions; no claim is derived from the grain. |
 | `src/data_ontology_graph/model/snapshot.py:67` | Column ordinals follow `(node_id, column name)`, not the order the author wrote. |
 
@@ -418,7 +420,7 @@ The build doesn't repeat these checks or fill in the values (principle 8).
 
 ### 5.1 Behaviour
 
-- **Only stated links.** `get_entity_links` and `find_paths` use only stated links. Entities that
+- **Only stated links.** `get_entity_links` and path search (5.3) use only stated links. Entities that
   merely share a dataset are not linked. They remain reachable physically through
   `get_dataset_edges` and `get_entity_definitions`, which list physical relationships as before
   under the bounds of 5.2.
@@ -437,14 +439,9 @@ The build doesn't repeat these checks or fill in the values (principle 8).
   link states the reading that passed, `forward` or `reverse`, with its labels, and a self-pair link
   whose readings both pass lists both. Only passing links are listed, so the caller sees exactly
   which statement and which reading matched.
-- **`find_paths` results are identified and counted by their ordered entities.** A result is one
-  route through logical entities. Each step lists every link between those two entities that passes
-  the filters, with the reading that passed, and the agent chooses among them from their relation,
-  labels and condition. Several links at
-  a step don't create extra results, so `total`, `limit`, ranking, tie groups and cursors count
-  routes (A.5). A route is kept when every step has at least one passing link. With the `converging`
-  order, which spans steps, a step lists only links that fit some converging ordering of the whole
-  route.
+- **Path search** is three methods, one per question (5.3). A result is identified and counted by
+  its entities, and each step lists every link between its two entities that passes the filters, with
+  the reading that passed. Several links at a step don't create extra results (A.5).
 - `snapshot_info` reports the number of entity links.
 - **Every response and its inline documentation follow the phase 1 model.** A definition is
   described as 4.5.3 defines, and docstrings, contract field descriptions and messages are updated
@@ -501,20 +498,141 @@ only the primary entity can't be selected through `target_identity_ids`. The agg
 `get_dataset_edges` and `get_entity_definitions` become these fallbacks, so neither keeps a
 `view` parameter.
 
-`find_paths` and `search` rank their results, and their full match sets can't be listed: path
+Path search and `search` rank their results, and their full match sets can't be listed: path
 enumeration stops at 20,000 routes, and a common search term matches thousands of columns. They
 keep their ranked cut and bound only the detail within it:
 
-- **`find_paths`** keeps `limit` as the number of best routes, with `total`,
-  `total_is_lower_bound` and `relaxations`, and has no cursor. A link threshold counts the links on
-  the page; above it, each route is listed as its entity sequence with each step's `link_count`.
-  The agent narrows with `avoid_identity_ids`, participants, `max_links` and the claim filters, and
-  reads a step's links with `get_entity_links` at `full`.
+- **Path search** (5.3) keeps `limit` as the number of best results, with `total`,
+  `total_is_lower_bound` and `relaxations`, and has no cursor. A link threshold counts the distinct
+  links on the page; above it, each step is listed with its `link_count` and no links. The agent
+  narrows with the filters and reads a step's links with `get_entity_links` at `full`.
 - **`search`** keeps its per-kind result limit with each group's `truncated`; it has no cursor.
 
 `get_relationship` returns one record and is unchanged.
 
-### 5.3 Removed
+### 5.3 Path search
+
+Path search is three methods, one for each question an agent asks. A JSON-RPC batch asks several in
+one call, with each item ordered and each error reported for that item alone.
+
+| Method | Question | Its own arguments |
+| --- | --- | --- |
+| `find_paths` | A route from source to target, optionally through every via entity | `max_links` (default 2, range 1–6), `via_identity_ids` (0–3, in any order), `multiplicity`, `match_existence`, `order` (`any` or `converging`), `self_links` (default false) |
+| `find_independent_routes` | A separate route from source to target through each participant | `participant_identity_ids` (2–3), and `max_links`, the claim filters, `order` and `self_links` applied to each leg |
+| `find_connecting_subgraphs` | A connected set holding source, target and every participant, with at most `k_unnamed` other entities | `participant_identity_ids` (1–3), `k_unnamed` (0–2), and `multiplicity` limited as in 5.3.1 |
+
+All three take `source_identity_id` and `target_identity_id` (required and different),
+`avoid_identity_ids` (at most 50, disjoint from every named entity), `condition` (`any`, the default,
+or `none`) and `limit` (default 50, range 1–200).
+
+- `source_identity_id` equal to `target_identity_id` is invalid params, with a hint to read the
+  entity's self links with `get_entity_links` and itself as target.
+- An argument of another method, or a removed one (`participation`, `shape`, `link_kinds`,
+  `exclude_restatements`, `cursor`), is invalid params, with a hint naming the method that takes it.
+- `find_paths` rejects a `max_links` smaller than the number of via entities plus one.
+
+#### 5.3.1 Filters
+
+- **Claim filters** test each link per reading (5.1). `match_existence` tests the side the step
+  starts from: whether an inner join keeps every instance of that entity. On a self step each
+  reading is tested on its own, and the step passes when one does.
+- **`condition: none`** keeps only links with no condition. It tests whether a condition is present,
+  a structured fact, never its text (principle 6).
+- **`order: converging`** is part of the search state. Once a route is found, a forward and a
+  backward pass keep at each step only the links that fit some converging ordering of the whole
+  route, and each listed link carries its phase, `to_one`, `from_one` or `either`. Any choice of
+  links whose phases never go back is then valid.
+- **Each step reports** `link_count`, the links that pass, and `excluded_link_count`, the links of
+  that pair and reading that fail a filter or fit no converging ordering. Each `L<n>` counts once.
+- **`find_independent_routes`** applies the filters and `order` to each leg in that leg's direction,
+  and each leg avoids the other participants.
+- **`find_connecting_subgraphs`** has no direction of travel, so it rejects `match_existence`,
+  `order`, `max_links` and `self_links`. It accepts `multiplicity` only as a union of `{1:1}`,
+  `{many:many}`, `{unknown}` and `{1:many, many:1}`, the sets that read the same in both directions;
+  `[1:1, 1:many, many:1, many:many]` excludes unknown. Its links are listed in their forward reading.
+
+#### 5.3.2 Ranking
+
+Ranking uses only link claims and conditions, never pivots or datasets. A step, or a pair in a
+subgraph, is scored by its **best link**: the minimum of (multiplicity class, has a condition,
+`L<n>`), where the class is 0 for `1:1`, `many:1` and `1:many`, 1 for `many:many`, and 2 for
+`unknown`. Under `converging` the best link is chosen among the links that fit. The score comes from
+one link, so a rank never describes a combination of claims that no single link has; the response
+marks each step's best link.
+
+| Method | Key, compared in order |
+| --- | --- |
+| `find_paths` | Steps → unknown steps → `many:many` steps → conditional steps → the entity ID sequence |
+| `find_independent_routes` | Distinct pairs → unknown, `many:many` and conditional pairs → steps of the longest leg → the legs' entity IDs in participant order |
+| `find_connecting_subgraphs` | Unnamed entities → pairs → unknown, `many:many` and conditional pairs → the sorted member IDs |
+
+- Steps come first. Every step is a join, a direct link should not rank below a longer route, and
+  it is the bound the search relies on (5.3.3).
+- Unknown comes before `many:many`, because an unknown multiplicity may itself be `many:many` and
+  can't be checked.
+- `many:many` comes before conditional. Under `order: any`, ranking is the only guard against a
+  join through a bridge that double-counts, while a condition is shown on the link.
+- Every criterion reads the same in both directions, so ranking needs no measure grain and applies
+  to subgraphs. Fan-out that depends on direction is the `converging` filter's job.
+- Results equal on every criterion but the IDs share a tie group.
+
+#### 5.3.3 Search
+
+- **Best first.** Each method searches in key order, with every filter inside the search. The
+  priority is the key so far plus a lower bound to the target: the step distance on the filtered
+  links, which never overestimates. Ties break on the ID prefix. The first `limit` results are the
+  true top results.
+- **Caps.** The search stops at 20,000 kept results, or when a work cap on the queue is reached.
+  Either sets `total_is_lower_bound`, which bounds the count, never the ranking of the page.
+- **Via entities.** `find_paths` searches the segments source → via → … → target directly, over
+  each order of the via entities.
+- **Independent routes.** Each participant has its own stream of legs, best first. Combinations are
+  built in key order and the search stops once no unread leg can beat the last result kept. A
+  distinct pair is an unordered pair: two legs crossing one pair, in either direction, share one
+  join. Results with the same links on every pair are merged and shown by their best-keyed set of
+  legs, with `alternative_leg_sets` counting the others. Participants are sorted by ID.
+- **Connecting subgraphs.** Candidates are bridges: for one unnamed entity, an entity linked to two
+  or more named entities; for two, a pair linked to each other where each is linked to a named
+  entity. Candidate sets count against the cap.
+- **Cancellation** (`system_design/non_functional.md` 1.3) returns an error, never a partial
+  result, so a response depends only on the snapshot and the request.
+- **A cache of legs** per snapshot may serve repeated queries. Its key is the whole normalized
+  query, and it holds only complete results.
+
+#### 5.3.4 Response
+
+Every response has `snapshot`, `source_identity_id`, `target_identity_id`, `total`,
+`total_is_lower_bound`, `tie_group_count`, `results`, `relaxations` and `filter_report`. A result has
+`rank` and `tie_group`, and then:
+
+- `find_paths`: `entities` in route order and `steps`, each with `from`, `to`, `link_count`,
+  `excluded_link_count` and its links.
+- `find_independent_routes`: `distinct_pair_count`, `alternative_leg_sets` and `legs`, one per
+  participant, each with `participant_identity_id`, `entities` and `steps`.
+- `find_connecting_subgraphs`: `entities` sorted by ID, `unnamed_identity_ids`, and `pairs`, each
+  with its two entity IDs, `link_count`, `excluded_link_count` and its links.
+
+**Relaxations** each have `method` (only when it changes), `change`, `total` and
+`total_is_lower_bound`.
+
+- One that stays in the method is counted up to `total` + 1, within the 20,000 cap, and listed when
+  it finds more than `total`. When `total` is itself a lower bound, it is listed only when it reaches
+  the cap.
+- One that moves to another method counts that method's results, so it is listed whenever its total
+  is above 0 and is never compared with `total`.
+
+| Method | Within the method | To another method |
+| --- | --- | --- |
+| `find_paths` | Drop each claim filter; `order: any`; `condition: any`; allow each avoided entity; drop each via entity; `self_links: true`; `max_links` + 1 | With 2–3 via entities: `find_independent_routes` and `find_connecting_subgraphs` (`k_unnamed` 0) with the via entities as participants |
+| `find_independent_routes` | The same, with each participant dropped when there are 3 | With 2 participants, `find_paths` through the one left; `find_connecting_subgraphs` (`k_unnamed` 0) |
+| `find_connecting_subgraphs` | Drop `multiplicity`; `condition: any`; allow each avoided entity; `k_unnamed` + 1 up to 2 | `find_independent_routes` with 2–3 participants; `find_paths` with the participants as via entities |
+
+**`filter_report`** is on every response and comes from one extra pass: an unfiltered best-first
+search that tags each result as to-one, from-one, converging, always-match and unconditional. Its
+totals count the method's own results, each with a lower-bound flag. `find_connecting_subgraphs`
+reports only the unfiltered and unconditional totals.
+
+### 5.4 Removed
 
 - **Inferred links:** inferred pivots (built from any two definitions on a shared dataset, as
   opposed to the stated pivots of 4.1.2), the `EntityLinks` structure that infers links from shared datasets,
@@ -531,6 +649,9 @@ keep their ranked cut and bound only the detail within it:
   `next_cursor`, `fan_out_threshold`, `view` and the top-20 histogram cut; `get_entity_definitions`
   `dataset_threshold`, `view`, page size, `cursor`, `next_cursor` and the top-20 histogram;
   `find_paths` `cursor` and `next_cursor`.
+- **Path search:** `participation`, `shape`, `participant_identity_ids` and `k_unnamed` on
+  `find_paths` (each now belongs to one method, 5.3); the cut to each participant's 10 shortest legs;
+  partial results on cancellation; and the pivot-based `unknown_multiplicity_total`.
 - **Restatement exclusion:** `exclude_restatements` and its entry in `relaxations`, with no
   replacement.
   - The rule removes duplicate routes that inference creates. Every pair of entities on one table
@@ -545,7 +666,7 @@ keep their ranked cut and bound only the detail within it:
   - The meaning the rule gives self joins today (the manager's site rather than the employee's own)
     is carried by stated links and applied by the agent when it writes the self join (A.6.4).
 
-### 5.4 Phase 2 artifacts
+### 5.5 Phase 2 artifacts
 
 - `project_metadata/product/graph-navigation.md` (entity links, path and link filters, the self
   link "through two of its entity definitions on one dataset", the entity link count, and bounded
@@ -553,7 +674,7 @@ keep their ranked cut and bound only the detail within it:
 - `project_metadata/product/object-search.md` (searchable kinds and fields, the placeholder
   exclusion, multi-word matching, and the `get_dataset` lookup and continuation for
   `get_entity_definitions`)
-- `project_metadata/system_design/functional.md` 2.2.1–2.2.8, 2.3.1–2.3.3, 2.3.5–2.3.7,
+- `project_metadata/system_design/functional.md` 2.1.2 (method list), 2.2.1–2.2.8, 2.3.1–2.3.3, 2.3.5–2.3.7,
   2.3.10–2.3.12, 2.4.1–2.4.4, 2.4.6–2.4.9;
   `non_functional.md` 1.5
 - `src/data_ontology_graph/query/entity_paths.py`, `src/data_ontology_graph/query/edge_discovery.py`,
@@ -561,7 +682,8 @@ keep their ranked cut and bound only the detail within it:
   (entity-link functions only), `src/data_ontology_graph/service/contracts.py`,
   `src/data_ontology_graph/service/read.py`, `src/data_ontology_graph/service/search.py`,
   `src/data_ontology_graph/service/views.py`, `src/data_ontology_graph/rpc/server.py` and
-  `rpc/protocol.py`; in `contracts.py`,
+  `rpc/protocol.py` (including the set of navigation methods that take cancellation and
+  concurrency slots); in `contracts.py`,
   `EntityLinksRequest` and `DatasetDetail` (its `descriptor` field); in `read.py`,
   `get_entity_links` and `_column_matches`
 - Response fixtures (`tests/fixtures/*/responses.jsonl`) and the entity link and path tests
