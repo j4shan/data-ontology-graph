@@ -145,8 +145,12 @@ class GraphUnixServer:
 
     async def _dispatch_one(self, payload: object) -> object:
         navigation = isinstance(payload, dict) and payload.get("method") in {
-            "graph.get_dataset_edges", "graph.get_entity_links", "graph.find_paths",
+            "graph.get_dataset_edges",
+            "graph.get_entity_links",
             "graph.get_entity_definitions",
+            "graph.find_paths",
+            "graph.find_independent_routes",
+            "graph.find_connecting_subgraphs",
         }
         if navigation:
             async with self._navigation_slots:

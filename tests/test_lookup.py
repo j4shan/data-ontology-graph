@@ -1,4 +1,4 @@
-"""Snapshot information, dataset lookup, and entity-definition lookup (system design 2.3.1-2.3.5)."""
+"""Snapshot information, dataset lookup, and entity-definition lookup (system design 2.3.1–2.4.4)."""
 
 import re
 
@@ -12,7 +12,9 @@ from data_ontology_graph.service.tables import to_records
 from testkit.records import by_id
 
 
-def test_service_initialization_and_membership_lookup_do_not_construct_pairs(lending_snapshot, monkeypatch) -> None:
+def test_service_initialization_and_membership_lookup_do_not_construct_pairs(
+    lending_snapshot, monkeypatch
+) -> None:
     def unexpected_pair(*args, **kwargs):
         pytest.fail("service startup and membership inspection must not construct pairs")
 
@@ -25,28 +27,40 @@ def test_service_initialization_and_membership_lookup_do_not_construct_pairs(len
         assert service.search(SearchRequest(query="account", kind=["identity"])).groups
         assert len(service.index.directed_edges["sqlite:lending.account"]) == 4
 
-    # Concrete pair objects are produced by relationship requests, with no retained pair cache.
     keys = service.index.memberships.by_identity["account_identity"]
     edge_id = service.index.memberships.edge_id(keys[0], keys[1])
     first = service.get_relationship(edge_id)
     assert first.edge_id == edge_id
     memberships = service.index.memberships
     assert memberships.relationship(edge_id) is not memberships.relationship(edge_id)
-    # The index offers no way to list every relationship.
     assert not hasattr(memberships, "__iter__") and not hasattr(memberships, "__getitem__")
 
 
-def test_snapshot_info_names_the_api_version_and_the_snapshot_build_second(lending_service) -> None:
+def test_snapshot_info_names_api_version_build_second_and_entity_link_count(
+    lending_service, stated_service
+) -> None:
     info = lending_service.snapshot_info().model_dump()
-    assert set(info) == {"api_version", "version", "node_count", "entity_definition_count", "identity_count",
-                         "entity_relationship_count"}
+    assert set(info) == {
+        "api_version",
+        "version",
+        "node_count",
+        "entity_definition_count",
+        "identity_count",
+        "entity_relationship_count",
+        "entity_link_count",
+    }
     assert info["api_version"] == "1"
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", info["version"])
 
+    stated_info = stated_service.snapshot_info()
+    assert stated_info.entity_relationship_count == 6
+    assert stated_info.entity_link_count == 7
 
-def test_identity_and_dataset_lookup_expose_target_model(lending_service) -> None:
+
+def test_identity_and_dataset_lookup_expose_phase1_model(lending_service) -> None:
     service = lending_service
     identity = service.get_entity_definitions("customer_identity")
+    assert identity.detail_omitted is False
     definitions = to_records(identity.entity_definitions)
     assert definitions
     assert set(by_id(identity.datasets, "node_id")) == {item["node_id"] for item in definitions}
@@ -56,6 +70,8 @@ def test_identity_and_dataset_lookup_expose_target_model(lending_service) -> Non
     }
 
     dataset = service.get_dataset("sqlite:lending.account")
+    assert dataset.detail == "standard"
+    assert dataset.detail_omitted is False
     assert dataset.qualified_name == "lending.main.account"
     assert dataset.accessor["kind"] == "sqlite"
     assert dataset.accessor["endpoint"] == "/srv/fixtures/lending.sqlite"
@@ -63,28 +79,25 @@ def test_identity_and_dataset_lookup_expose_target_model(lending_service) -> Non
     assert dataset.accessor["properties"]["schema"] == "main"
     assert dataset.accessor["properties"]["object"] == "account"
     assert dataset.entity_definitions
+    assert "display_name" not in dataset.model_dump(mode="json")
 
 
-def test_identity_definitions_filter_by_universe_and_respect_limit(lending_service) -> None:
+def test_identity_definitions_filter_by_universe(lending_service) -> None:
     service = lending_service
     region = service.get_entity_definitions("region_identity")
     assert [item["node_id"] for item in to_records(region.entity_definitions)] == [
-        "sqlite:lending.account", "sqlite:lending.customer", "sqlite:lending.region",
+        "sqlite:lending.account",
+        "sqlite:lending.customer",
+        "sqlite:lending.region",
     ]
-    assert region.truncated is False
+    assert region.detail_omitted is False
 
-    limited = service.get_entity_definitions("region_identity", limit=2)
-    assert [item["node_id"] for item in to_records(limited.entity_definitions)] == [
-        "sqlite:lending.account", "sqlite:lending.customer",
-    ]
-    assert limited.truncated is True
-
-    # The filter applies before the limit, so the complete realization is never cut.
-    complete = service.get_entity_definitions("region_identity", entity_universe=["complete"], limit=1)
+    complete = service.get_entity_definitions("region_identity", entity_universe=["complete"])
     assert [item["node_id"] for item in to_records(complete.entity_definitions)] == [
         "sqlite:lending.region",
     ]
-    assert complete.truncated is False
+    assert complete.detail_omitted is False
+
     empty = service.get_entity_definitions("loan_identity", entity_universe=["complete"])
     assert to_records(empty.entity_definitions) == [] and to_records(empty.datasets) == []
     with pytest.raises(ValidationError):
@@ -111,63 +124,112 @@ def test_detail_responses_expose_unknown_claims(example_service) -> None:
     assert "unknown_fields" not in known.columns[2]
 
 
-def test_get_dataset_projection_and_filtering(lending_service) -> None:
-    service = lending_service
+def test_get_dataset_filtering_and_per_section_threshold_collapse(lending_snapshot) -> None:
     node_id = "sqlite:lending.account"
+    service = GraphReadService(lending_snapshot)
 
-    full = service.get_dataset(node_id).model_dump(mode="json")
-    assert full["filtered"] is False
-    assert full["column_count"] == len(full["columns"])
-    assert full["entity_definition_count"] == len(full["entity_definitions"])
+    default = service.get_dataset(node_id).model_dump(mode="json")
+    assert default["detail"] == "standard"
+    assert default["filtered"] is False
+    assert default["detail_omitted"] is False
+    assert default["column_count"] == len(default["columns"])
+    assert default["entity_definition_count"] == len(default["entity_definitions"])
+    assert "column_summary" not in default and "entity_definition_summary" not in default
 
-    essential = service.get_dataset(node_id, detail="essential").model_dump(mode="json")
-    assert essential["filtered"] is True
-    assert essential["accessor"] == {"kind": "sqlite"}
-    assert essential["column_count"] == full["column_count"]
-    assert essential["entity_definition_count"] == full["entity_definition_count"]
-    for omitted in ("grain", "descriptor", "unknown_fields", "columns", "entity_definitions"):
-        assert omitted not in essential
+    with pytest.raises(ValidationError, match="essential"):
+        service.get_dataset(node_id, detail="essential")  # type: ignore[arg-type]
 
-    standard = service.get_dataset(node_id, detail="standard").model_dump(mode="json")
-    assert standard["filtered"] is True
-    assert set(standard["accessor"]) == {"kind", "endpoint", "labels"}
-    assert set(standard["descriptor"]) == {"description"}
-    assert "grain" in standard and "unknown_fields" in standard
-    assert "columns" not in standard and "entity_definitions" not in standard
-
+    # column_names filters columns while preserving definitions (both fit threshold)
     by_names = service.get_dataset(
-        node_id, detail="standard", column_names=["account_id", "nonexistent_col"],
+        node_id, column_names=["account_id", "nonexistent_col"]
     ).model_dump(mode="json")
     assert by_names["filtered"] is True
     assert [col["name"] for col in by_names["columns"]] == ["account_id"]
     assert "description" in by_names["columns"][0]
-    assert "entity_definitions" not in by_names
+    assert len(by_names["entity_definitions"]) == default["entity_definition_count"]
 
-    # column_query matches case-insensitively across name, description, value_description, and synonyms
-    by_query = service.get_dataset(node_id, detail="standard", column_query="REGION").model_dump(mode="json")
+    # column_query matches column name case-insensitively, NOT description text
+    by_query = service.get_dataset(node_id, column_query="REGION").model_dump(mode="json")
     assert [col["name"] for col in by_query["columns"]] == ["region_id"]
+    by_desc_text = service.get_dataset(node_id, column_query="opening branch").model_dump(mode="json")
+    assert by_desc_text["columns"] == []
 
-    # Combining column_names and column_query unions matches
+    # Union of column_names and column_query
     combined = service.get_dataset(
-        node_id, detail="standard", column_names=["account_id"], column_query="region",
+        node_id, column_names=["account_id"], column_query="region"
     ).model_dump(mode="json")
     assert [col["name"] for col in combined["columns"]] == ["account_id", "region_id"]
 
-    # identity_ids includes full entity_definition fields even at standard detail
-    by_identity = service.get_dataset(
-        node_id, detail="standard", identity_ids=["region_identity"],
-    ).model_dump(mode="json")
+    # identity_ids filters entity_definitions
+    by_identity = service.get_dataset(node_id, identity_ids=["region_identity"]).model_dump(mode="json")
     assert by_identity["filtered"] is True
-    assert "columns" not in by_identity
-    assert len(by_identity["entity_definitions"]) == 1
-    ed = by_identity["entity_definitions"][0]
-    assert ed["identity_id"] == "region_identity"
-    assert {"entity_universe", "unique", "total", "conforms", "unknown_fields"} <= set(ed)
+    assert [d["identity_id"] for d in by_identity["entity_definitions"]] == ["region_identity"]
+
+    # Threshold collapse: with dataset_item_threshold=2 (account has 4 cols + 2 defs = 6 > 2)
+    tight = GraphReadService(lending_snapshot, dataset_item_threshold=2)
+
+    # Unfiltered standard collapses BOTH sections
+    collapsed = tight.get_dataset(node_id).model_dump(mode="json")
+    assert collapsed["detail_omitted"] is True
+    assert collapsed["threshold"] == 2
+    assert "columns" not in collapsed and "entity_definitions" not in collapsed
+    assert collapsed["column_summary"] == [col["name"] for col in default["columns"]]
+    assert collapsed["entity_definition_summary"] == [
+        [d["identity_id"], d["dataset_columns"]] for d in default["entity_definitions"]
+    ]
+
+    # Filtering ONLY identity_ids (1 def <= 2, while 4 cols > 2) collapses only columns!
+    def_only = tight.get_dataset(node_id, identity_ids=["region_identity"]).model_dump(mode="json")
+    assert def_only["detail_omitted"] is True
+    assert "columns" not in def_only
+    assert def_only["column_summary"] == [col["name"] for col in default["columns"]]
+    assert "entity_definition_summary" not in def_only
+    assert [d["identity_id"] for d in def_only["entity_definitions"]] == ["region_identity"]
+
+    # Filtering ONLY column_names (1 col <= 2, 2 defs -> 1+2=3 > 2) collapses only entity_definitions!
+    col_only = tight.get_dataset(node_id, column_names=["account_id"]).model_dump(mode="json")
+    assert col_only["detail_omitted"] is True
+    assert [col["name"] for col in col_only["columns"]] == ["account_id"]
+    assert "column_summary" not in col_only
+    assert "entity_definitions" not in col_only
+    assert col_only["entity_definition_summary"] == [
+        [d["identity_id"], d["dataset_columns"]] for d in default["entity_definitions"]
+    ]
+
+    # Filtering BOTH so total <= threshold returns full detail for both!
+    both_fit = tight.get_dataset(
+        node_id, column_names=["account_id"], identity_ids=["region_identity"]
+    ).model_dump(mode="json")
+    assert both_fit["detail_omitted"] is False
+    assert [col["name"] for col in both_fit["columns"]] == ["account_id"]
+    assert [d["identity_id"] for d in both_fit["entity_definitions"]] == ["region_identity"]
+
+    # M7: Filtering BOTH when one filtered section fits <= threshold and the other overflows (> threshold)
+    # preserves full detail on the fitting section and collapses only the overflowing section!
+    three_cols = [col["name"] for col in default["columns"][:3]]
+    both_one_fits = tight.get_dataset(
+        node_id,
+        column_names=three_cols,  # 3 > 2 (overflows)
+        identity_ids=["region_identity"],  # 1 <= 2 (fits)
+    ).model_dump(mode="json")
+    assert both_one_fits["detail_omitted"] is True
+    assert "columns" not in both_one_fits
+    assert both_one_fits["column_summary"] == three_cols
+    assert "entity_definition_summary" not in both_one_fits
+    assert [d["identity_id"] for d in both_one_fits["entity_definitions"]] == ["region_identity"]
+
+    # L9: whitespace-only column_names item is rejected
+    with pytest.raises(ValidationError):
+        service.get_dataset(node_id, column_names=["   "])
+
+    # detail="full" returns everything on node_id without bound
+    full = tight.get_dataset(node_id, detail="full").model_dump(mode="json")
+    assert full["detail_omitted"] is False
+    assert len(full["columns"]) == full["column_count"]
+    assert len(full["entity_definitions"]) == full["entity_definition_count"]
 
     # Registered identity not defined on this dataset returns empty list
-    absent_identity = service.get_dataset(
-        node_id, detail="standard", identity_ids=["loan_identity"],
-    ).model_dump(mode="json")
+    absent_identity = service.get_dataset(node_id, identity_ids=["loan_identity"]).model_dump(mode="json")
     assert absent_identity["entity_definitions"] == []
 
     # Unknown logical entity raises KeyError
