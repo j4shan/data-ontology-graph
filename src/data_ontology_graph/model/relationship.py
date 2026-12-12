@@ -3,7 +3,7 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from data_ontology_graph.model.claims import ClaimModel
-from data_ontology_graph.model.dataset import DefinitionKey
+from data_ontology_graph.model.dataset import DefinitionKey, validate_column_set
 from data_ontology_graph.model.enums import MatchExistence, Multiplicity
 
 
@@ -27,17 +27,11 @@ class JoinEndpoint(StrictModel):
 
     @field_validator("dataset_columns")
     @classmethod
-    def dataset_columns_must_be_canonical(cls, value: list[str]) -> list[str]:
-        if any(not column for column in value):
-            raise ValueError("dataset_columns must not contain empty names")
-        if len(value) != len(set(value)):
-            raise ValueError("dataset_columns must not contain duplicate columns")
-        if value != sorted(value):
-            raise ValueError("dataset_columns must use ascending exact-name order")
-        return value
+    def dataset_columns_must_be_valid_set(cls, value: list[str]) -> list[str]:
+        return validate_column_set(value, label="dataset_columns")
 
     def identity_key(self) -> DefinitionKey:
-        return DefinitionKey(self.node_id, self.identity_id, tuple(self.dataset_columns))
+        return DefinitionKey(self.node_id, self.identity_id, tuple(sorted(self.dataset_columns)))
 
 
 class RelationshipDirection(StrictModel):
@@ -46,6 +40,14 @@ class RelationshipDirection(StrictModel):
 
 
 class JoinRelationship(ClaimModel):
+    """Derived relationship between two entity definitions of one logical entity.
+
+    Precondition for same-dataset self-joins: callers must supply ``endpoint_a`` and
+    ``endpoint_b`` in ascending ``MembershipIndex`` ordinal order (as ``MembershipIndex.pair``
+    does), because canonical order on one dataset follows YAML ordinal order rather than column
+    names (`system_design/functional.md#3.3.1`).
+    """
+
     claim_fields: ClassVar[tuple[str, ...]] = RELATIONSHIP_CLAIM_FIELDS
 
     edge_id: str = Field(min_length=1)
@@ -88,6 +90,7 @@ class JoinAnnotation(StrictModel):
 def canonical_endpoints(
     endpoint_a: JoinEndpoint, endpoint_b: JoinEndpoint
 ) -> tuple[JoinEndpoint, JoinEndpoint]:
-    if endpoint_a.identity_key() <= endpoint_b.identity_key():
+    """Order cross-dataset endpoints by ascending node_id; preserve same-dataset ordinal order."""
+    if endpoint_a.node_id <= endpoint_b.node_id:
         return endpoint_a, endpoint_b
     return endpoint_b, endpoint_a

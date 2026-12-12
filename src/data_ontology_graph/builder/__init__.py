@@ -32,7 +32,8 @@ def build_snapshot_from_definition(
     report = ExplicitBuildReport(
         node_count=len(snapshot.nodes),
         entity_definition_count=snapshot.memberships.entity_definition_count,
-        entity_relationship_count=snapshot.entity_relationship_index.relationship_count,
+        entity_relationship_count=snapshot.entity_link_index.pair_count,
+        entity_link_count=snapshot.entity_link_index.link_count,
         unknown_fields=unknown_field_locations(definition),
         warnings=accessor_warnings(snapshot.nodes),
     )

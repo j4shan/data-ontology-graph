@@ -1,5 +1,8 @@
 """Builders for synthetic datasets, entity definitions, and read services."""
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
@@ -7,7 +10,6 @@ from data_ontology_graph.builder import build_snapshot_from_yaml
 from data_ontology_graph.model.dataset import (
     ColumnMetadata,
     DatasetAccessor,
-    DatasetDescriptor,
     DatasetNode,
     EntityDefinition,
 )
@@ -15,8 +17,10 @@ from data_ontology_graph.model.derivation import multiplicity_between
 from data_ontology_graph.model.enums import EntityUniverse, Unknown
 from data_ontology_graph.model.intermediary import LogicalIdentity
 from data_ontology_graph.model.snapshot import GraphSnapshot
-from data_ontology_graph.service.read import GraphReadService
 from testkit import snapshot_of
+
+if TYPE_CHECKING:
+    from data_ontology_graph.service.read import GraphReadService
 
 
 def definition(
@@ -39,19 +43,28 @@ def definition(
     )
 
 
-def dataset_node(name: str, definitions: list[EntityDefinition], *, grain="unknown") -> DatasetNode:
+def dataset_node(
+    name: str,
+    definitions: list[EntityDefinition],
+    *,
+    grain="unknown",
+    columns: list[ColumnMetadata] | None = None,
+) -> DatasetNode:
     """A SQLite dataset ``dataset:<name>`` holding the columns its definitions use."""
-    columns = sorted({column for item in definitions for column in item.dataset_columns})
+    col_list = columns or [
+        ColumnMetadata(name=column)
+        for column in sorted({column for item in definitions for column in item.dataset_columns})
+    ]
     return DatasetNode(
         node_id=f"dataset:{name}",
-        descriptor=DatasetDescriptor(qualified_name=f"example.main.{name}", display_name=name),
+        qualified_name=f"example.main.{name}",
         accessor=DatasetAccessor(
             kind="sqlite",
             endpoint="/srv/sqlite/example.sqlite",
             properties={"host": "localhost", "schema": "main", "object": name},
         ),
         grain=grain,
-        columns=[ColumnMetadata(name=column) for column in columns],
+        columns=col_list,
         entity_definitions=definitions,
     )
 

@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from data_ontology_graph.model.dataset import DatasetNode
-from data_ontology_graph.model.entity_relationship import EntityRelationship
+from data_ontology_graph.model.intermediary import LogicalIdentity
 from data_ontology_graph.model.relationship import JoinAnnotation
 from data_ontology_graph.model.snapshot import GraphSnapshot
 
@@ -17,29 +17,33 @@ class SnapshotStore:
 
     def load(self, directory: Path) -> GraphSnapshot:
         nodes_doc = json.loads((directory / "nodes.json").read_text(encoding="utf-8"))
+        logical_identities = [
+            LogicalIdentity.model_validate(item)
+            for item in nodes_doc.get("logical_identities", [])
+        ]
+        nodes = [DatasetNode.model_validate(item) for item in nodes_doc["nodes"]]
+
         annotations_path = directory / "annotations.json"
         annotations = []
         if annotations_path.exists():
             annotations_doc = json.loads(annotations_path.read_text(encoding="utf-8"))
             _require_same_envelope(nodes_doc, annotations_doc, "annotations.json")
-            annotations = [JoinAnnotation.model_validate(item) for item in annotations_doc["annotations"]]
+            annotations = [
+                JoinAnnotation.model_validate(item) for item in annotations_doc["annotations"]
+            ]
+
         relationships_path = directory / "entity_relationships.json"
-        entity_relationships = []
+        relationships_doc = None
         if relationships_path.exists():
             relationships_doc = json.loads(relationships_path.read_text(encoding="utf-8"))
             _require_same_envelope(nodes_doc, relationships_doc, "entity_relationships.json")
-            entity_relationships = [
-                EntityRelationship.model_validate(item)
-                for item in relationships_doc["entity_relationships"]
-            ]
-        return GraphSnapshot.model_validate(
-            {
-                "version": nodes_doc["version"],
-                "logical_identities": nodes_doc.get("logical_identities", []),
-                "nodes": nodes_doc["nodes"],
-                "annotations": annotations,
-                "entity_relationships": entity_relationships,
-            }
+
+        return GraphSnapshot.from_serialized_parts(
+            version=nodes_doc["version"],
+            logical_identities=logical_identities,
+            nodes=nodes,
+            annotations=annotations,
+            relationships_doc=relationships_doc,
         )
 
 
@@ -66,15 +70,12 @@ class CurrentArtifactStore:
             raise RuntimeError(f"current artifact path is not a directory: {target}")
         self.warnings = []
         if target.exists():
-            try:
-                self.load()
-            except Exception as error:
+            existing_names = {path.name for path in target.iterdir()}
+            if not (existing_names & ARTIFACT_FILES):
                 raise RuntimeError(
                     f"refusing to replace a directory that is not a loadable artifact: {target}"
-                ) from error
-
-        if target.exists():
-            unrelated = sorted(path.name for path in target.iterdir() if path.name not in ARTIFACT_FILES)
+                )
+            unrelated = sorted(existing_names - ARTIFACT_FILES)
             if unrelated:
                 self.warnings.append(
                     f"{target}: replacing the artifact also removes files that are not artifact files: "
@@ -133,17 +134,12 @@ def _write_snapshot_directory(directory: Path, snapshot: GraphSnapshot) -> None:
             for annotation in snapshot.annotations
         ],
     }
+    relationships_doc = snapshot.entity_link_index.to_serialized(snapshot.version)
     (directory / "nodes.json").write_text(json.dumps(nodes_doc, indent=2), encoding="utf-8")
     (directory / "annotations.json").write_text(
         json.dumps(annotations_doc, indent=2),
         encoding="utf-8",
     )
-    relationships_doc = {
-        **envelope,
-        "entity_relationships": [
-            relationship.model_dump(mode="json") for relationship in snapshot.entity_relationships
-        ],
-    }
     (directory / "entity_relationships.json").write_text(
         json.dumps(relationships_doc, indent=2),
         encoding="utf-8",
@@ -151,5 +147,5 @@ def _write_snapshot_directory(directory: Path, snapshot: GraphSnapshot) -> None:
 
 
 def _require_same_envelope(reference: dict, candidate: dict, filename: str) -> None:
-    if candidate.get("version") != reference.get("version"):
+    if not isinstance(candidate, dict) or candidate.get("version") != reference.get("version"):
         raise ValueError(f"{filename} version does not match nodes.json")

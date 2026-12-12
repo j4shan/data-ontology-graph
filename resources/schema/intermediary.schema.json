@@ -5,24 +5,15 @@
       "properties": {
         "description": {
           "default": "",
+          "description": "What the column holds, including encodings, codes, and sentinel values.",
           "title": "Description",
           "type": "string"
         },
         "name": {
+          "description": "Node-local physical column name.",
           "minLength": 1,
+          "pattern": "\\S",
           "title": "Name",
-          "type": "string"
-        },
-        "synonyms": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Synonyms",
-          "type": "array"
-        },
-        "value_description": {
-          "default": "",
-          "title": "Value Description",
           "type": "string"
         }
       },
@@ -82,81 +73,168 @@
       "title": "DatasetAccessor",
       "type": "object"
     },
-    "DatasetDescriptor": {
-      "additionalProperties": false,
-      "properties": {
-        "description": {
-          "default": "",
-          "title": "Description",
-          "type": "string"
-        },
-        "display_name": {
-          "minLength": 1,
-          "title": "Display Name",
-          "type": "string"
-        },
-        "qualified_name": {
-          "minLength": 1,
-          "title": "Qualified Name",
-          "type": "string"
-        },
-        "synonyms": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Synonyms",
-          "type": "array"
-        },
-        "tags": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Tags",
-          "type": "array"
-        }
-      },
-      "required": [
-        "qualified_name",
-        "display_name"
-      ],
-      "title": "DatasetDescriptor",
-      "type": "object"
-    },
     "DatasetGrain": {
       "additionalProperties": false,
       "properties": {
-        "components": {
+        "columns": {
+          "description": "Non-empty, duplicate-free set of physical columns forming the dataset's row key. Every grain column is non-null in every record, and no two records share one combination.",
           "items": {
-            "$ref": "#/$defs/GrainComponent"
+            "type": "string"
           },
           "minItems": 1,
-          "title": "Components",
+          "title": "Columns",
           "type": "array"
         },
         "description": {
           "default": "",
+          "description": "Optional free-text description of what one record represents.",
           "title": "Description",
           "type": "string"
         }
       },
       "required": [
-        "components"
+        "columns"
       ],
       "title": "DatasetGrain",
       "type": "object"
     },
-    "EntityRelationship": {
+    "EntityLink": {
       "additionalProperties": false,
+      "description": "One certified statement of how two logical entities relate (`product/graph-model.md#3.11-3.20`).",
       "properties": {
-        "descriptions": {
-          "description": "One nonblank, distinct description per way the two logical entities relate.",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Descriptions",
+        "condition": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional non-blank business clause read after 'when' stating when the link's claims hold. Absent means the claims hold unconditionally.",
+          "title": "Condition"
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                {
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Two short non-blank role labels in endpoint order. Required and must be distinct on a self pair; optional when endpoints differ.",
+          "title": "Labels"
+        },
+        "match_existence": {
+          "description": "Two match-existence values, [subject, object], applying when the link's condition holds; unknown allowed.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/MatchExistence"
+            },
+            {
+              "$ref": "#/$defs/MatchExistence"
+            }
+          ],
+          "title": "Match Existence",
           "type": "array"
         },
+        "multiplicity": {
+          "$ref": "#/$defs/Multiplicity",
+          "description": "Multiplicity read from subject to object; unknown allowed."
+        },
+        "pivots": {
+          "description": "Optional stated, reviewed dataset realizations of this link, with definitions in endpoint order.",
+          "items": {
+            "$ref": "#/$defs/EntityLinkPivot"
+          },
+          "title": "Pivots",
+          "type": "array"
+        },
+        "relation": {
+          "description": "Non-blank verb phrase with an action verb, read from subject to object. States no quantity; cardinality belongs only in multiplicity and match_existence.",
+          "pattern": "\\S",
+          "title": "Relation",
+          "type": "string"
+        },
+        "reverse": {
+          "default": false,
+          "description": "Selects the subject of the relation: false (default) makes endpoints[0] the subject; true makes endpoints[1] the subject. Not allowed on a self pair.",
+          "title": "Reverse",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "relation",
+        "multiplicity",
+        "match_existence"
+      ],
+      "title": "EntityLink",
+      "type": "object"
+    },
+    "EntityLinkPivot": {
+      "additionalProperties": false,
+      "description": "A stated, reviewed realization of an entity link on one dataset (`product/graph-model.md#3.20`).",
+      "properties": {
+        "definitions": {
+          "description": "The two entity definitions on node_id, in endpoint order, each identified by its dataset_columns set.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "title": "Definitions",
+          "type": "array"
+        },
+        "node_id": {
+          "description": "Dataset node_id that realizes both endpoints of the entity link.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "definitions"
+      ],
+      "title": "EntityLinkPivot",
+      "type": "object"
+    },
+    "EntityRelationship": {
+      "additionalProperties": false,
+      "description": "Cross-entity relationship for one unordered pair of logical entities (`product/graph-model.md#3.9-3.10`).",
+      "properties": {
         "endpoints": {
           "description": "The unordered pair of logical entity IDs, in ascending lexical order. Both may name the same logical entity.",
           "maxItems": 2,
@@ -174,31 +252,19 @@
           "title": "Endpoints",
           "type": "array"
         },
-        "match_existence": {
-          "description": "Match existence for each endpoint, in endpoint order: whether every instance of that logical entity relates to at least one instance of the other.",
-          "maxItems": 2,
-          "minItems": 2,
-          "prefixItems": [
-            {
-              "$ref": "#/$defs/MatchExistence"
-            },
-            {
-              "$ref": "#/$defs/MatchExistence"
-            }
-          ],
-          "title": "Match Existence",
+        "links": {
+          "description": "Non-empty list of certified entity links for this endpoint pair.",
+          "items": {
+            "$ref": "#/$defs/EntityLink"
+          },
+          "minItems": 1,
+          "title": "Links",
           "type": "array"
-        },
-        "multiplicity": {
-          "$ref": "#/$defs/Multiplicity",
-          "description": "Multiplicity for the pair, read from the first endpoint to the second; the reverse direction has the mirrored value. For a self pair the first endpoint is the subject of the descriptions."
         }
       },
       "required": [
         "endpoints",
-        "multiplicity",
-        "match_existence",
-        "descriptions"
+        "links"
       ],
       "title": "EntityRelationship",
       "type": "object"
@@ -211,41 +277,6 @@
       ],
       "title": "EntityUniverse",
       "type": "string"
-    },
-    "GrainComponent": {
-      "additionalProperties": false,
-      "properties": {
-        "dataset_columns": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Dataset Columns",
-          "type": "array"
-        },
-        "description": {
-          "default": "",
-          "title": "Description",
-          "type": "string"
-        },
-        "identity_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Identity Id"
-        }
-      },
-      "required": [
-        "dataset_columns"
-      ],
-      "title": "GrainComponent",
-      "type": "object"
     },
     "IntermediaryEntityDefinition": {
       "additionalProperties": false,
@@ -263,6 +294,7 @@
           "title": "Conforms"
         },
         "dataset_columns": {
+          "description": "Complete, non-empty, duplicate-free set of node-local physical columns realizing the entity; the order written in YAML carries no meaning.",
           "items": {
             "type": "string"
           },
@@ -270,28 +302,26 @@
           "title": "Dataset Columns",
           "type": "array"
         },
-        "description": {
-          "default": "",
-          "description": "What this realization identifies in its dataset, such as the role it plays. Write it when the key is composite or transformed, or when its column description does not say the role; a single unmodified column otherwise lends its column description.",
-          "title": "Description",
-          "type": "string"
-        },
-        "entity_expression": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Entity Expression",
-          "type": "array"
-        },
-        "entity_metadata": {
-          "additionalProperties": true,
-          "title": "Entity Metadata",
-          "type": "object"
-        },
         "entity_universe": {
-          "$ref": "#/$defs/EntityUniverse"
+          "$ref": "#/$defs/EntityUniverse",
+          "description": "Whether the definition's key values cover the logical entity's complete population (complete), part of it (partial), or are unassessed (unknown)."
+        },
+        "expression": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional non-blank free text describing how this definition realizes the logical entity, such as a transformation, dialect context, or role.",
+          "title": "Expression"
         },
         "identity_id": {
+          "description": "Registered logical entity ID realized by this entity definition.",
           "minLength": 1,
           "title": "Identity Id",
           "type": "string"
@@ -339,6 +369,7 @@
           "$ref": "#/$defs/DatasetAccessor"
         },
         "columns": {
+          "description": "Ordered list of physical columns declared on the dataset.",
           "items": {
             "$ref": "#/$defs/ColumnMetadata"
           },
@@ -346,10 +377,14 @@
           "title": "Columns",
           "type": "array"
         },
-        "descriptor": {
-          "$ref": "#/$defs/DatasetDescriptor"
+        "description": {
+          "default": "",
+          "description": "What a row represents and how the dataset was built, such as SCD Type 2.",
+          "title": "Description",
+          "type": "string"
         },
         "entity_definitions": {
+          "description": "Physical realizations of registered logical entities on this dataset.",
           "items": {
             "$ref": "#/$defs/IntermediaryEntityDefinition"
           },
@@ -365,18 +400,27 @@
               "$ref": "#/$defs/Unknown"
             }
           ],
+          "description": "The dataset's row key (columns and optional description), or explicit unknown.",
           "title": "Grain"
         },
         "node_id": {
           "description": "Stable dataset identity chosen by the contributor and unique in the graph. It does not depend on accessor content; keep it while the accessor leads to the same data.",
           "minLength": 1,
+          "pattern": "\\S",
           "title": "Node Id",
+          "type": "string"
+        },
+        "qualified_name": {
+          "description": "Fully qualified deployed name of the dataset, used to write and check SQL.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Qualified Name",
           "type": "string"
         }
       },
       "required": [
         "node_id",
-        "descriptor",
+        "qualified_name",
         "accessor",
         "grain",
         "columns"
@@ -395,6 +439,7 @@
         },
         "name": {
           "minLength": 1,
+          "pattern": "\\S",
           "title": "Name",
           "type": "string"
         },

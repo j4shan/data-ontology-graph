@@ -4,9 +4,7 @@ logical_identities:
     name: Customer identity
 nodes:
   - node_id: dataset_a
-    descriptor:
-      qualified_name: example.main.dataset_a
-      display_name: Dataset A
+    qualified_name: example.main.dataset_a
     accessor:
       kind: sqlite
       endpoint: /srv/sqlite/example.sqlite
@@ -20,8 +18,8 @@ nodes:
       - name: c2
     entity_definitions:
       - identity_id: customer_identity
-        # Invalid: dataset columns must use ascending exact-name order.
-        dataset_columns: [c2, c1]
+        # Invalid: dataset_columns must not contain duplicate columns.
+        dataset_columns: [c1, c1]
         entity_universe: unknown
         unique: unknown
         total: unknown

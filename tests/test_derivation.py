@@ -13,6 +13,7 @@ from data_ontology_graph.model.derivation import (
     MembershipIndex,
 )
 from data_ontology_graph.model.enums import MatchExistence, Multiplicity
+from data_ontology_graph.query.edge_discovery import discover_edges
 from testkit.builders import dataset_node, definition
 
 
@@ -203,21 +204,116 @@ def test_free_text_names_never_make_two_relationships_share_an_id(nodes) -> None
     assert [index.resolve(edge_id) for edge_id in edge_ids] == pairs
 
 
-def test_definition_ids_follow_ascending_key_order() -> None:
+def test_definition_ids_follow_node_id_then_yaml_order() -> None:
     index = _index([
         dataset_node("b", [definition(["k"])]),
         dataset_node("a", [definition(["z"]), definition(["y"], identity_id="account")]),
     ])
-    assert [index.definition_id(key) for key in sorted(index.definitions)] == ["D1", "D2", "D3"]
-    assert index.edge_id(*index.by_identity["device"]) == "D2-D3"
+    # dataset:a precedes dataset:b; within dataset:a, YAML order puts device([z]) before account([y]).
+    keys_in_order = [
+        DefinitionKey("dataset:a", "device", ("z",)),
+        DefinitionKey("dataset:a", "account", ("y",)),
+        DefinitionKey("dataset:b", "device", ("k",)),
+    ]
+    assert [index.definition_id(key) for key in keys_in_order] == ["D1", "D2", "D3"]
+    assert index.key_of_ordinal(1) == keys_in_order[0]
+    assert index.key_of_ordinal(2) == keys_in_order[1]
+    assert index.key_of_ordinal(3) == keys_in_order[2]
+    assert index.edge_id(*index.by_identity["device"]) == "D1-D3"
+
+
+def test_same_dataset_self_join_preserves_yaml_ordinal_order() -> None:
+    node = dataset_node(
+        "link",
+        [
+            definition(["second_col"], unique=False, conforms=True),
+            definition(["first_col"], universe="complete", unique=True),
+        ],
+    )
+    index = _index([node])
+    first_key = DefinitionKey(node.node_id, "device", ("first_col",))
+    second_key = DefinitionKey(node.node_id, "device", ("second_col",))
+    # D1 is second_col, D2 is first_col (YAML order, not alphabetical).
+    assert index.definition_id(second_key) == "D1"
+    assert index.definition_id(first_key) == "D2"
+    assert index.key_of_ordinal(1) == second_key
+    assert index.key_of_ordinal(2) == first_key
+    # Lookup indexes stay sorted in ascending DefinitionKey order.
+    assert index.by_identity["device"] == [first_key, second_key]
+    assert index.definition_keys(node.node_id) == [first_key, second_key]
+    relationship = index.pair(first_key, second_key)
+    assert relationship.edge_id == "D1-D2"
+    assert relationship.endpoint_a.dataset_columns == ["second_col"]
+    assert relationship.endpoint_b.dataset_columns == ["first_col"]
+    assert relationship.a_to_b.multiplicity == Multiplicity.MANY_TO_ONE
+    assert relationship.b_to_a.multiplicity == Multiplicity.ONE_TO_MANY
+
+
+def test_discover_edges_self_join_with_non_alphabetical_yaml_order() -> None:
+    employees = dataset_node(
+        "hr.employees",
+        [
+            definition(["manager_id"], identity_id="employee", unique=False, conforms=True),
+            definition(["emp_id"], identity_id="employee", universe="complete", unique=True),
+        ],
+    )
+    index = _index([employees])
+
+    groups, more = discover_edges(index, employees.node_id, None, None, []).page(0, 200)
+
+    assert more is False
+    assert [group.source.dataset_columns for group in groups] == [["emp_id"], ["manager_id"]]
+    assert [group.edge_count for group in groups] == [1, 1]
+    assert [edge.edge_id for group in groups for edge in group.edges] == ["D1-D2", "D1-D2"]
+    assert [group.edges[0].target.dataset_columns for group in groups] == [
+        ["manager_id"],
+        ["emp_id"],
+    ]
+
+
+def test_discover_edges_paginates_cleanly_with_non_alphabetical_yaml_order() -> None:
+    employees = dataset_node(
+        "hr.employees",
+        [
+            definition(["manager_id"], identity_id="employee", unique=False, conforms=True),
+            definition(["emp_id"], identity_id="employee", universe="complete", unique=True),
+        ],
+    )
+    payroll = dataset_node(
+        "hr.payroll",
+        [definition(["emp_id"], identity_id="employee", unique=False, conforms=True)],
+    )
+    index = _index([employees, payroll])
+    discovery = discover_edges(index, employees.node_id, None, None, [])
+
+    page1, more1 = discovery.page(0, 1)
+    page2, more2 = discovery.page(1, 1)
+
+    assert more1 is True
+    assert more2 is False
+    assert [group.source.dataset_columns for group in page1] == [["emp_id"], ["manager_id"]]
+    assert [group.source.dataset_columns for group in page2] == [["emp_id"], ["manager_id"]]
+    assert [group.edge_count for group in page1] == [2, 2]
+    assert [group.edge_count for group in page2] == [2, 2]
+
+    emp_edges = page1[0].edges + page2[0].edges
+    mgr_edges = page1[1].edges + page2[1].edges
+    assert [(e.target.node_id, e.target.dataset_columns, e.edge_id) for e in emp_edges] == [
+        (employees.node_id, ["manager_id"], "D1-D2"),
+        (payroll.node_id, ["emp_id"], "D2-D3"),
+    ]
+    assert [(e.target.node_id, e.target.dataset_columns, e.edge_id) for e in mgr_edges] == [
+        (employees.node_id, ["emp_id"], "D1-D2"),
+        (payroll.node_id, ["emp_id"], "D1-D3"),
+    ]
 
 
 @pytest.mark.parametrize("edge_id", [
-    "D3-D2", "D2-D2", "D02-D3", "D0-D2", "D2-D9", "D1-D2", "d2-d3", "D2_D3", "", "C2-C3",
-    "D2-D3\n", "D2-D" + "3" * 5000,
+    "D3-D1", "D1-D1", "D01-D3", "D0-D3", "D1-D9", "D1-D2", "d1-d3", "D1_D3", "", "C1-C3",
+    "D1-D3\n", "D1-D" + "3" * 5000,
 ])
 def test_ids_that_name_no_canonical_pair_resolve_to_nothing(edge_id: str) -> None:
-    # D1 is the account definition on a; D2 and D3 are device definitions.
+    # D1 is device on a, D2 is account on a, D3 is device on b.
     index = _index([
         dataset_node("b", [definition(["k"])]),
         dataset_node("a", [definition(["z"]), definition(["y"], identity_id="account")]),
