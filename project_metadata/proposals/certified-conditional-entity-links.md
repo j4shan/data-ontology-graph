@@ -155,4 +155,4 @@ The change is delivered in three phases:
 | --- | --- |
 | 1 | Data model and data structures: the catalog YAML, its schema and validator models, the snapshot and its indexes, and build validation ([section 4](certified-conditional-entity-links-phase1.md)) |
 | 2 | Service endpoints and their contracts: request and response contracts, path search and search ([section 5](certified-conditional-entity-links-phase2.md)) |
-| 3 | AKG schema, and the `query-graph-api` skill with its CLI client ([section 6](certified-conditional-entity-links-phase3.md)) |
+| 3 | AKG contract, checker, and the `query-graph-api` skill ([section 6](certified-conditional-entity-links-phase3.md)) |
