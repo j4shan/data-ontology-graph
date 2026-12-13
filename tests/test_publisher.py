@@ -138,3 +138,28 @@ def test_replacing_an_artifact_warns_about_unrelated_files_it_removes(tmp_path) 
     assert len(store.warnings) == 1 and store.warnings[0].endswith("not artifact files: notes.txt")
     store.publish(snapshot)
     assert store.warnings == []
+
+
+def test_publisher_purges_incompatible_stale_artifact_on_format_upgrade(tmp_path: Path) -> None:
+    yaml_directory = _yaml_directory(tmp_path)
+    artifact = tmp_path / "current"
+    artifact.mkdir()
+    # Write a stale pre-redesign artifact with legacy descriptor & entity_relationships format.
+    (artifact / "nodes.json").write_text(
+        json.dumps({
+            "version": "2026-01-01T00:00:00Z",
+            "logical_identities": [],
+            "nodes": [{"node_id": "old", "descriptor": {"qualified_name": "old", "display_name": "old"}}],
+        }),
+        encoding="utf-8",
+    )
+    (artifact / "entity_relationships.json").write_text(
+        json.dumps({"version": "2026-01-01T00:00:00Z", "entity_relationships": []}),
+        encoding="utf-8",
+    )
+
+    published, report = publish_current_artifact(yaml_directory, artifact)
+    assert published == artifact
+    assert report.node_count == 2
+    loaded = CurrentArtifactStore(artifact).load()
+    assert len(loaded.nodes) == 2

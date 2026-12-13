@@ -1,17 +1,18 @@
 """Snapshot-local IDs (system design 3.6).
 
-An entity definition, column, or cross-entity relationship is numbered from 1 in ascending order
-of its natural key, and written as a one-letter kind prefix and that decimal ordinal: ``D12``,
-``C3``, ``X1``. A relationship between entity definitions is not stored, so its ``edge_id`` joins
-its endpoints' IDs: ``D12-D40``. IDs are built only from governed parts, so they never depend on
-contributor-written text, and they are valid only in the snapshot that assigned them.
+Each entity definition, column, and entity link is numbered from 1 and written as a one-letter
+kind prefix and that decimal ordinal: ``D12``, ``C3``, ``L1``. Columns and entity definitions are
+numbered over nodes in ascending ``node_id`` order, then in each node's YAML order; entity links
+are numbered in YAML document order. A relationship between entity definitions is not stored, so
+its ``edge_id`` joins its endpoints' IDs: ``D12-D40``. IDs are valid only in the snapshot that
+assigned them and depend on no prior snapshot.
 """
 
 import re
 
 DEFINITION = "D"
 COLUMN = "C"
-ENTITY_RELATIONSHIP = "X"
+ENTITY_LINK = "L"
 
 _ORDINAL = r"[1-9][0-9]{0,17}"
 """A decimal ordinal from 1 without leading zeros, short enough to always convert to an int."""

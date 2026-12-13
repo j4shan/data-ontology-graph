@@ -12,6 +12,7 @@ class ExplicitBuildReport(BaseModel):
     node_count: int
     entity_definition_count: int
     entity_relationship_count: int = 0
+    entity_link_count: int = 0
     unknown_fields: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
@@ -24,11 +25,12 @@ def unknown_field_locations(definition: IntermediaryDefinition) -> list[str]:
         node_location = f"nodes[{_json(node.node_id)}]"
         locations.extend(_locations(node, node_location))
         for entity in node.entity_definitions:
-            key = _json([entity.identity_id, entity.dataset_columns])
+            key = _json([entity.identity_id, sorted(entity.dataset_columns)])
             locations.extend(_locations(entity, f"{node_location}.entity_definitions[{key}]"))
     for relationship in definition.runtime_entity_relationships():
-        location = f"entity_relationships[{_json(list(relationship.endpoints))}]"
-        locations.extend(_locations(relationship, location))
+        pair_location = f"entity_relationships[{_json(list(relationship.endpoints))}]"
+        for index, link in enumerate(relationship.links):
+            locations.extend(_locations(link, f"{pair_location}.links[{index}]"))
     return locations
 
 

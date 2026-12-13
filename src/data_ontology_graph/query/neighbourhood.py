@@ -3,8 +3,7 @@
 A directed edge is a relationship traversed from one of its endpoints. Neighbour listing is the
 only place a relationship becomes a directed edge: each endpoint lying on a dataset gives one
 directed edge leaving it, so a relationship with both endpoints on one dataset gives that dataset
-two directed edges. A dataset's directed edges are grouped by the entity definition they leave
-from, and limits apply per group, so every entity definition stays visible.
+two directed edges.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -40,13 +39,6 @@ class DirectedEdge:
     def reverse(self) -> RelationshipDirection:
         return self.relationship.b_to_a if self._from_a else self.relationship.a_to_b
 
-    def sort_key(self) -> tuple:
-        """Logical entity ID, start columns, end node_id, then end columns."""
-        return (
-            self.source.identity_id, tuple(self.source.dataset_columns),
-            self.target.node_id, tuple(self.target.dataset_columns),
-        )
-
 
 def directed_edge_from(relationship: JoinRelationship, source_key: tuple) -> DirectedEdge:
     """The directed edge of ``relationship`` leaving the endpoint keyed ``source_key``."""
@@ -70,10 +62,15 @@ class _DatasetEdges(Sequence[DirectedEdge]):
 
     def __iter__(self) -> Iterator[DirectedEdge]:
         index = self.memberships
-        for source in index.definition_keys(self.node_id):
-            for target in index.by_identity[source.identity_id]:
-                if target != source:
-                    yield DirectedEdge(index.pair(source, target), index.endpoint(source), index.endpoint(target))
+        for src_ord in index.node_ordinals(self.node_id):
+            identity_id = index.definition_by_ordinal(src_ord).identity_id
+            for tgt_ord in index.by_identity_ordinals.get(identity_id, ()):
+                if tgt_ord != src_ord:
+                    yield DirectedEdge(
+                        index.pair_by_ordinals(src_ord, tgt_ord),
+                        index.endpoint_by_ordinal(src_ord),
+                        index.endpoint_by_ordinal(tgt_ord),
+                    )
 
     def __getitem__(self, position: int | slice) -> DirectedEdge | list[DirectedEdge]:
         return list(self)[position]
@@ -99,12 +96,9 @@ class MembershipDirectedEdges(Mapping[str, Sequence[DirectedEdge]]):
 
 @dataclass
 class EdgeGroup:
-    """The directed edges leaving one entity definition, of ``edge_count`` in all."""
+    """The directed edges leaving one entity definition."""
 
+    source_ordinal: int
     source: JoinEndpoint
     edge_count: int
     edges: list[DirectedEdge]
-
-    @property
-    def truncated(self) -> bool:
-        return len(self.edges) < self.edge_count
