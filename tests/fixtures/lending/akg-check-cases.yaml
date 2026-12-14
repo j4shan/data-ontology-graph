@@ -1,4 +1,4 @@
-# Lending three-layer AKG check cases (Schema v2): one rule per case.
+# Lending three-layer AKG check cases (Schema v2 — Phase 3): one rule per case.
 cases:
 - case: missing question
   base: akg-single.json
@@ -63,7 +63,7 @@ cases:
   severity: error
   set:
     path: [physical, edges, 0, to_definition_id]
-    value: "D8"
+    value: "D9"
 - case: dangling end in a draft
   base: akg-data-gap.json
   expected: dangling_reference
@@ -76,19 +76,100 @@ cases:
   final: true
   delete: [physical, datasets, 1]
 - case: logical link references absent logical entity
-  base: akg-single.json
+  base: akg-disjoint.json
   expected: dangling_reference
   severity: warning
   set:
     path: [logical, links, 0, from_identity_id]
     value: missing_identity
 - case: logical link realizing dataset missing entity definition
-  base: akg-single.json
+  base: akg-disjoint.json
   expected: unaligned_realization
   severity: warning
   set:
     path: [logical, links, 0, realizing_node_ids]
     value: [sqlite:lending.region]
+- case: conditional logical link without condition handling warns in draft
+  base: akg-single.json
+  expected: undocumented_condition
+  severity: warning
+  location: $.logical.links['L3':reverse]
+  set:
+    path: [logical, links, 0, condition]
+    value: the loan is active
+- case: conditional logical link without condition handling blocks finalize
+  base: akg-single.json
+  expected: undocumented_condition
+  severity: error
+  final: true
+  location: $.logical.links['L3':reverse]
+  set:
+    path: [logical, links, 0, condition]
+    value: the loan is active
+- case: pivot dataset absent from realizing_node_ids is an error
+  base: akg-single.json
+  expected: unaligned_pivot
+  severity: error
+  location: $.physical.pivots['L3':reverse,'sqlite:lending.loan','D8','D9'].node_id
+  set:
+    path: [logical, links, 0, realizing_node_ids]
+    value: []
+- case: gap link citation with entity_link_id but no reading is rejected
+  base: akg-single.json
+  expected: incomplete_gap_link_citation
+  severity: error
+  set:
+    path: [gaps, region-match, logical_links]
+    value: [{from_identity_id: loan_identity, to_identity_id: account_identity, entity_link_id: L3}]
+- case: gap link citation endpoints disagreeing with logical.links is rejected
+  base: akg-single.json
+  expected: gap_link_endpoint_mismatch
+  severity: error
+  set:
+    path: [gaps, region-match, logical_links]
+    value: [{from_identity_id: account_identity, to_identity_id: loan_identity, entity_link_id: L3, reading: reverse}]
+- case: malformed entity_link_id on logical.links is rejected by schema pattern
+  base: akg-single.json
+  expected: string_pattern_mismatch
+  severity: error
+  set:
+    path: [logical, links, 0, entity_link_id]
+    value: X1
+- case: malformed entity_link_id on physical.pivots is rejected by schema pattern
+  base: akg-single.json
+  expected: string_pattern_mismatch
+  severity: error
+  set:
+    path: [physical, pivots, 0, entity_link_id]
+    value: L0
+- case: malformed definition id on physical.pivots is rejected by schema pattern
+  base: akg-single.json
+  expected: string_pattern_mismatch
+  severity: error
+  set:
+    path: [physical, pivots, 0, from_definition, id]
+    value: def-8
+- case: blank relation on logical link is rejected
+  base: akg-single.json
+  expected: blank_relation
+  severity: error
+  set:
+    path: [logical, links, 0, relation]
+    value: "   "
+- case: blank condition on logical link is rejected
+  base: akg-single.json
+  expected: blank_condition
+  severity: error
+  set:
+    path: [logical, links, 0, condition]
+    value: "  "
+- case: blank from_label on non-self logical link is rejected
+  base: akg-single.json
+  expected: blank_label
+  severity: error
+  set:
+    path: [logical, links, 0, from_label]
+    value: "  "
 - case: gap names an absent dataset
   base: akg-single.json
   expected: dangling_reference

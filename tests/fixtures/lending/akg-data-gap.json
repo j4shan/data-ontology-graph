@@ -27,6 +27,7 @@
       {
         "node_id": "sqlite:lending.loan",
         "qualified_name": "lending.main.loan",
+        "description": "Lending fixture loan dataset.",
         "accessor": {
           "kind": "sqlite",
           "endpoint": "/srv/fixtures/lending.sqlite",
@@ -37,31 +38,21 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "loan_id"
-              ],
-              "identity_id": "loan_identity",
-              "description": ""
-            }
+          "columns": [
+            "loan_id"
           ],
           "description": ""
         },
-        "descriptor": {
-          "description": "Lending fixture loan dataset.",
-          "display_name": "loan"
-        },
         "columns": [
           {
-            "id": "C13",
+            "id": "C14",
             "name": "amount",
             "description": "approved loan amount"
           }
         ],
         "entity_definitions": [
           {
-            "id": "D9",
+            "id": "D8",
             "identity_id": "loan_identity",
             "dataset_columns": [
               "loan_id"
@@ -89,14 +80,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "region_id"
-              ],
-              "identity_id": "region_identity",
-              "description": ""
-            }
+          "columns": [
+            "region_id"
           ],
           "description": ""
         },

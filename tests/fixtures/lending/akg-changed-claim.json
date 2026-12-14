@@ -22,14 +22,14 @@
       {
         "from_identity_id": "loan_identity",
         "to_identity_id": "account_identity",
-        "multiplicities": [
-          "many:1"
-        ],
-        "match_existences": [
-          "always"
-        ],
-        "common_dataset_count": 1,
-        "stated": null,
+        "entity_link_id": "L3",
+        "reading": "reverse",
+        "relation": "repays",
+        "reversed_relation": true,
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_match_existence": "optional",
+        "unknown_fields": [],
         "realizing_node_ids": [
           "sqlite:lending.loan"
         ]
@@ -51,14 +51,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "loan_id"
-              ],
-              "identity_id": "loan_identity",
-              "description": ""
-            }
+          "columns": [
+            "loan_id"
           ],
           "description": ""
         },
@@ -84,14 +78,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "account_id"
-              ],
-              "identity_id": "account_identity",
-              "description": ""
-            }
+          "columns": [
+            "account_id"
           ],
           "description": ""
         },
@@ -104,10 +92,10 @@
     ],
     "edges": [
       {
-        "edge_id": "D1-D8",
+        "edge_id": "D1-D9",
         "identity_id": "account_identity",
         "from_node_id": "sqlite:lending.loan",
-        "from_definition_id": "D8",
+        "from_definition_id": "D9",
         "from_columns": [
           "account_id"
         ],
@@ -133,7 +121,7 @@
         "left": "a",
         "right": "l",
         "proof": "direct_edge",
-        "edge_id": "D1-D8"
+        "edge_id": "D1-D9"
       }
     ],
     "outputs": [

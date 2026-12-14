@@ -13,14 +13,14 @@
 
 ## Physical layer
 
-| Alias | Dataset | Source | Grain | Role |
-| --- | --- | --- | --- | --- |
-| loan | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
-| region | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | dimension |
+| Alias | Node ID | Dataset | Source | Grain | Role |
+| --- | --- | --- | --- | --- | --- |
+| loan | `sqlite:lending.loan` | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
+| region | `sqlite:lending.region` | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | dimension |
 
 ### Columns
 
-| Column | Description | Notes / Values |
+| Column | Description | Notes |
 | --- | --- | --- |
 | loan.amount | approved loan amount | — |
 | region.region_name | the region name | — |

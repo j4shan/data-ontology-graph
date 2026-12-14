@@ -34,14 +34,14 @@
       {
         "from_identity_id": "loan_identity",
         "to_identity_id": "account_identity",
-        "multiplicities": [
-          "many:1"
-        ],
-        "match_existences": [
-          "always"
-        ],
-        "common_dataset_count": 1,
-        "stated": null,
+        "entity_link_id": "L3",
+        "reading": "reverse",
+        "relation": "repays",
+        "reversed_relation": true,
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_match_existence": "optional",
+        "unknown_fields": [],
         "realizing_node_ids": [
           "sqlite:lending.loan"
         ]
@@ -49,14 +49,14 @@
       {
         "from_identity_id": "account_identity",
         "to_identity_id": "region_identity",
-        "multiplicities": [
-          "many:1"
-        ],
-        "match_existences": [
-          "unknown"
-        ],
-        "common_dataset_count": 1,
-        "stated": null,
+        "entity_link_id": "L4",
+        "reading": "forward",
+        "relation": "is opened in",
+        "reversed_relation": false,
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_match_existence": "optional",
+        "unknown_fields": [],
         "realizing_node_ids": [
           "sqlite:lending.account"
         ]
@@ -68,6 +68,7 @@
       {
         "node_id": "sqlite:lending.loan",
         "qualified_name": "lending.main.loan",
+        "description": "Lending fixture loan dataset.",
         "accessor": {
           "kind": "sqlite",
           "endpoint": "/srv/fixtures/lending.sqlite",
@@ -78,39 +79,26 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "loan_id"
-              ],
-              "identity_id": "loan_identity",
-              "description": ""
-            }
+          "columns": [
+            "loan_id"
           ],
           "description": ""
         },
-        "descriptor": {
-          "description": "Lending fixture loan dataset.",
-          "display_name": "loan",
-          "synonyms": [
-            "loans"
-          ]
-        },
         "columns": [
           {
-            "id": "C14",
+            "id": "C12",
             "name": "loan_id",
             "description": "the id of the loan"
           },
           {
-            "id": "C12",
+            "id": "C13",
             "name": "account_id",
             "description": "the account that repays the loan"
           }
         ],
         "entity_definitions": [
           {
-            "id": "D9",
+            "id": "D8",
             "identity_id": "loan_identity",
             "dataset_columns": [
               "loan_id"
@@ -119,14 +107,13 @@
             "unique": true,
             "total": true,
             "conforms": "unknown",
-            "effective_description": "the id of the loan",
             "unknown_fields": [
               "conforms",
               "entity_universe"
             ]
           },
           {
-            "id": "D8",
+            "id": "D9",
             "identity_id": "account_identity",
             "dataset_columns": [
               "account_id"
@@ -134,8 +121,7 @@
             "entity_universe": "partial",
             "unique": false,
             "total": true,
-            "conforms": true,
-            "effective_description": "the account that repays the loan"
+            "conforms": true
           }
         ],
         "usage": {
@@ -145,6 +131,7 @@
       {
         "node_id": "sqlite:lending.account",
         "qualified_name": "lending.main.account",
+        "description": "Lending fixture account dataset.",
         "accessor": {
           "kind": "sqlite",
           "endpoint": "/srv/fixtures/lending.sqlite",
@@ -155,41 +142,21 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "account_id"
-              ],
-              "identity_id": "account_identity",
-              "description": ""
-            }
+          "columns": [
+            "account_id"
           ],
           "description": ""
-        },
-        "descriptor": {
-          "description": "Lending fixture account dataset.",
-          "display_name": "account",
-          "synonyms": [
-            "accounts",
-            "deposit account"
-          ]
         },
         "columns": [
           {
             "id": "C1",
             "name": "account_id",
-            "description": "the id of the account",
-            "synonyms": [
-              "account id"
-            ]
+            "description": "the id of the account"
           },
           {
-            "id": "C3",
+            "id": "C2",
             "name": "region_id",
-            "description": "region of the opening branch",
-            "synonyms": [
-              "opening region"
-            ]
+            "description": "region of the opening branch"
           }
         ],
         "entity_definitions": [
@@ -202,8 +169,7 @@
             "entity_universe": "complete",
             "unique": true,
             "total": true,
-            "conforms": true,
-            "effective_description": "the id of the account"
+            "conforms": true
           },
           {
             "id": "D2",
@@ -215,7 +181,6 @@
             "unique": false,
             "total": true,
             "conforms": "unknown",
-            "effective_description": "region of the opening branch",
             "unknown_fields": [
               "conforms"
             ]
@@ -228,6 +193,7 @@
       {
         "node_id": "sqlite:lending.region",
         "qualified_name": "lending.main.region",
+        "description": "Lending fixture region dataset.",
         "accessor": {
           "kind": "sqlite",
           "endpoint": "/srv/fixtures/lending.sqlite",
@@ -238,23 +204,10 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "region_id"
-              ],
-              "identity_id": "region_identity",
-              "description": ""
-            }
+          "columns": [
+            "region_id"
           ],
           "description": ""
-        },
-        "descriptor": {
-          "description": "Lending fixture region dataset.",
-          "display_name": "region",
-          "synonyms": [
-            "regions"
-          ]
         },
         "columns": [
           {
@@ -278,8 +231,7 @@
             "entity_universe": "complete",
             "unique": true,
             "total": true,
-            "conforms": true,
-            "effective_description": "the id of the region"
+            "conforms": true
           }
         ],
         "usage": {
@@ -287,12 +239,48 @@
         }
       }
     ],
+    "pivots": [
+      {
+        "entity_link_id": "L3",
+        "reading": "reverse",
+        "node_id": "sqlite:lending.loan",
+        "from_definition": {
+          "id": "D8",
+          "dataset_columns": [
+            "loan_id"
+          ]
+        },
+        "to_definition": {
+          "id": "D9",
+          "dataset_columns": [
+            "account_id"
+          ]
+        }
+      },
+      {
+        "entity_link_id": "L4",
+        "reading": "forward",
+        "node_id": "sqlite:lending.account",
+        "from_definition": {
+          "id": "D1",
+          "dataset_columns": [
+            "account_id"
+          ]
+        },
+        "to_definition": {
+          "id": "D2",
+          "dataset_columns": [
+            "region_id"
+          ]
+        }
+      }
+    ],
     "edges": [
       {
-        "edge_id": "D1-D8",
+        "edge_id": "D1-D9",
         "identity_id": "account_identity",
         "from_node_id": "sqlite:lending.loan",
-        "from_definition_id": "D8",
+        "from_definition_id": "D9",
         "from_columns": [
           "account_id"
         ],
@@ -341,7 +329,7 @@
         "left": "a",
         "right": "l",
         "proof": "direct_edge",
-        "edge_id": "D1-D8"
+        "edge_id": "D1-D9"
       },
       {
         "cte": "final",
@@ -378,7 +366,7 @@
   "gaps": {
     "region-match": {
       "kind": "metadata_unknown",
-      "description": "Whether every account matches a region is unknown, so accounts may drop out of the grouping.",
+      "description": "Whether every account matches a region is unknown, so accounts without a matching region may land in a NULL-region group.",
       "datasets": [
         "sqlite:lending.account",
         "sqlite:lending.region"
