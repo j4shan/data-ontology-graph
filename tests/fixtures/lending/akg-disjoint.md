@@ -15,25 +15,25 @@
 
 ### Entity links
 
-- **Loan identity → Account identity** (`loan_identity` → `account_identity`)
-  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
-  - Realized by: loan
-- **Customer identity → Region identity** (`customer_identity` → `region_identity`)
-  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
-  - Realized by: customer
+- **Loan identity → Account identity** (`L3`, `reverse`): *repays* (reversed)
+  - Claims: many:1, always / optional
+  - Realized by: loan (`sqlite:lending.loan`)
+- **Customer identity → Region identity** (`L6`, `forward`): *resides in*
+  - Claims: many:1, always / optional
+  - Realized by: customer (`sqlite:lending.customer`)
 
 ## Physical layer
 
-| Alias | Dataset | Source | Grain | Role |
-| --- | --- | --- | --- | --- |
-| loan | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
-| account | `lending.main.account` | sqlite `/srv/fixtures/lending.sqlite` | account_id | — |
-| customer | `lending.main.customer` | sqlite `/srv/fixtures/lending.sqlite` | customer_id | anchor |
-| region | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | — |
+| Alias | Node ID | Dataset | Source | Grain | Role |
+| --- | --- | --- | --- | --- | --- |
+| loan | `sqlite:lending.loan` | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
+| account | `sqlite:lending.account` | `lending.main.account` | sqlite `/srv/fixtures/lending.sqlite` | account_id | — |
+| customer | `sqlite:lending.customer` | `lending.main.customer` | sqlite `/srv/fixtures/lending.sqlite` | customer_id | anchor |
+| region | `sqlite:lending.region` | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | — |
 
 ### Columns
 
-| Column | Description | Notes / Values |
+| Column | Description | Notes |
 | --- | --- | --- |
 | loan.loan_id | the id of the loan | — |
 | loan.account_id | the account that repays the loan | — |
@@ -48,12 +48,12 @@
 ### loan.account_id → account.account_id
 
 - Every loan row matches exactly one account row.
-- Each account row matches any number of loan rows; some match none.
+- Each account row matches any number of loan rows; a row may have no match.
 
 ### customer.region_id → region.region_id
 
 - Every customer row matches exactly one region row.
-- Each region row matches any number of customer rows; some match none.
+- Each region row matches any number of customer rows; a row may have no match.
 
 ## Transformation layer
 
@@ -73,7 +73,7 @@ SELECT customer_id, region_id, region_name FROM customers_by_region
 
 ### Join proofs
 
-- `loans_by_account`: `l` ⋈ `a` via **direct_edge** (D1-D8)
+- `loans_by_account`: `l` ⋈ `a` via **direct_edge** (D1-D9)
 - `customers_by_region`: `c` ⋈ `r` via **direct_edge** (D7-D10)
 
 ### Outputs

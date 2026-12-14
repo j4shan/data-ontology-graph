@@ -14,24 +14,24 @@
 
 ### Entity links
 
-- **Loan identity → Account identity** (`loan_identity` → `account_identity`)
-  - Derived: multiplicity [many:1], match existence [always] across 1 common dataset(s)
-  - Realized by: loan
-- **Account identity → Region identity** (`account_identity` → `region_identity`)
-  - Derived: multiplicity [many:1], match existence [unknown] across 1 common dataset(s)
-  - Realized by: account
+- **Loan identity → Account identity** (`L3`, `reverse`): *repays* (reversed)
+  - Claims: many:1, always / optional
+  - Realized by: loan (`sqlite:lending.loan`)
+- **Account identity → Region identity** (`L4`, `forward`): *is opened in*
+  - Claims: many:1, always / optional
+  - Realized by: account (`sqlite:lending.account`)
 
 ## Physical layer
 
-| Alias | Dataset | Source | Grain | Role |
-| --- | --- | --- | --- | --- |
-| loan | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
-| account | `lending.main.account` | sqlite `/srv/fixtures/lending.sqlite` | account_id | bridge |
-| region | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | dimension |
+| Alias | Node ID | Dataset | Source | Grain | Role |
+| --- | --- | --- | --- | --- | --- |
+| loan | `sqlite:lending.loan` | `lending.main.loan` | sqlite `/srv/fixtures/lending.sqlite` | loan_id | anchor |
+| account | `sqlite:lending.account` | `lending.main.account` | sqlite `/srv/fixtures/lending.sqlite` | account_id | bridge |
+| region | `sqlite:lending.region` | `lending.main.region` | sqlite `/srv/fixtures/lending.sqlite` | region_id | dimension |
 
 ### Columns
 
-| Column | Description | Notes / Values |
+| Column | Description | Notes |
 | --- | --- | --- |
 | loan.loan_id | the id of the loan | — |
 | loan.account_id | the account that repays the loan | — |
@@ -40,18 +40,23 @@
 | region.region_id | the id of the region | — |
 | region.region_name | the region name | — |
 
+### Stated pivots
+
+- `L3` (reverse) on **loan**: `D8` [loan_id] → `D9` [account_id]
+- `L4` (forward) on **account**: `D1` [account_id] → `D2` [region_id]
+
 ## Directed edges
 
 ### loan.account_id → account.account_id
 
 - Every loan row matches exactly one account row.
-- Each account row matches any number of loan rows; some match none.
+- Each account row matches any number of loan rows; a row may have no match.
 - Note: Repayment account link between loans and accounts.
 
 ### account.region_id → region.region_id
 
 - Each account row matches at most one region row; whether every account row matches is unknown.
-- Each region row matches any number of account rows; some match none.
+- Each region row matches any number of account rows; a row may have no match.
 
 ## Transformation layer
 
@@ -70,7 +75,7 @@ GROUP BY r.region_id, r.region_name
 
 ### Join proofs
 
-- `account_loans`: `a` ⋈ `l` via **direct_edge** (D1-D8)
+- `account_loans`: `a` ⋈ `l` via **direct_edge** (D1-D9)
 - `final`: `al` ⋈ `r` via **direct_edge** (D2-D10)
 
 ### Outputs
@@ -79,4 +84,4 @@ GROUP BY r.region_id, r.region_name
 
 ## Data gaps
 
-- **region-match:** [metadata_unknown] Whether every account matches a region is unknown, so accounts may drop out of the grouping. Involves: datasets account, region; columns account.region_id.
+- **region-match:** [metadata_unknown] Whether every account matches a region is unknown, so accounts without a matching region may land in a NULL-region group. Involves: datasets account, region; columns account.region_id.

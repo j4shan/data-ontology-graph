@@ -1,12 +1,17 @@
-"""Three-layer Abstract Knowledge Graph (AKG) document model (Schema v2 — pilot).
+"""Three-layer Abstract Knowledge Graph (AKG) document model (Schema v2 — Phase 3).
 
 An AKG represents the evidence chain and transformation blueprint for one analytical objective across
 three explicit layers:
-1. ``logical`` — business-term logical entities (``identity_id``) and entity links (derived
-   common-dataset links and/or stated cross-entity relationships ``X<n>``), each naming the
-   selected ``realizing_node_ids`` that materialize it in the dataset layer.
-2. ``physical`` — pure catalog-grounded datasets (with required ``grain``, catalog columns, and
-   ``entity_definitions``) and concrete directed edges between entity definitions (``edge_id``).
+1. ``logical`` — business-term logical entities (``identity_id``) and certified, conditional entity
+   links cited by snapshot-local ``entity_link_id`` (``L<n>``) and ``reading`` (``forward`` or
+   ``reverse``), each naming the selected ``realizing_node_ids`` that materialize it in the dataset
+   layer. Dataset-derived claims are never recorded as logical link claims.
+2. ``physical`` — pure catalog-grounded datasets (Phase 1/2 shape: top-level ``qualified_name`` and
+   optional ``description``, ``accessor``, required row-key ``grain`` as ``{columns, description}``
+   or ``"unknown"``, catalog ``columns`` as ``{id?, name, description?, note?}``, and
+   ``entity_definitions`` with single ``expression``), optional stated ``pivots`` citing reading-
+   oriented definition pairs (``D<n>`` and ascending column-position ``dataset_columns``), and
+   concrete directed edges between entity definitions (``edge_id``).
 3. ``transformation`` — proof-tagged dialect-neutral ANSI SQL ``WITH`` CTEs (validated with
    ``sqlglot``) paired with ``join_proofs``, ``param_bindings``, ``cte_grains``, and ``outputs``.
 
@@ -15,10 +20,11 @@ Top-level ``resolution`` (``"resolved" | "unresolved"``) is orthogonal to valida
 ``unresolved_reasons`` (one or more flexible natural-language statements) is required.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 
+from data_ontology_graph.model.entity_relationship import ReadingDirection
 from data_ontology_graph.model.enums import EntityUniverse, MatchExistence, Multiplicity
 
 
@@ -35,6 +41,10 @@ GapKind = Literal[
     "domain_unknown",
     "ambiguous_requirement",
 ]
+
+
+_LINK_ID_PATTERN = r"^L[1-9][0-9]{0,17}$"
+_DEF_ID_PATTERN = r"^D[1-9][0-9]{0,17}$"
 
 
 class OpenModel(BaseModel):
@@ -69,32 +79,43 @@ class LogicalEntity(OpenModel):
     usage: LogicalEntityUsage | None = None
 
 
-class StatedLinkClaims(OpenModel):
-    """Stated cross-entity relationship (`X<n>`) read in the link's direction of travel."""
-
-    id: str = Field(min_length=1, description="Snapshot-local cross-entity relationship ID (`X<n>`).")
-    descriptions: list[str] = Field(min_length=1)
-    multiplicity: Multiplicity
-    match_existence: MatchExistence
-    reverse_match_existence: MatchExistence
-    unknown_fields: list[str] | None = None
-
-
 class LogicalLinkUsage(OpenModel):
-    """Business-level reasoning about one logical entity link."""
+    """Business-level reasoning (and optional condition-handling note) for one logical entity link."""
 
     note: str | None = None
 
 
 class LogicalLink(OpenModel):
-    """One directed business-layer link between two logical entities."""
+    """One certified business-layer entity link reading cited by `(entity_link_id, reading)`."""
 
     from_identity_id: str = Field(min_length=1)
     to_identity_id: str = Field(min_length=1)
-    multiplicities: list[Multiplicity] | None = None
-    match_existences: list[MatchExistence] | None = None
-    common_dataset_count: int | None = Field(default=None, ge=0)
-    stated: StatedLinkClaims | None = None
+    entity_link_id: str = Field(
+        pattern=_LINK_ID_PATTERN, description="Snapshot-local entity link ID (`L<n>`)."
+    )
+    reading: ReadingDirection = Field(
+        description="Reading direction of the cited entity link (`forward` or `reverse`)."
+    )
+    relation: str = Field(min_length=1, description="Stated verb phrase of the link.")
+    reversed_relation: StrictBool = Field(
+        description="True when this reading travels from object to subject of `relation`."
+    )
+    condition: str | None = Field(
+        default=None,
+        description="Optional business-term condition under which the link's claims hold.",
+    )
+    from_label: str | None = Field(
+        default=None,
+        description="Reading-oriented role label for `from_identity_id` (required on self pairs).",
+    )
+    to_label: str | None = Field(
+        default=None,
+        description="Reading-oriented role label for `to_identity_id` (required on self pairs).",
+    )
+    multiplicity: Multiplicity
+    match_existence: MatchExistence
+    reverse_match_existence: MatchExistence
+    unknown_fields: list[str] | None = None
     realizing_node_ids: list[str] = Field(
         description="Selected `physical.datasets` node IDs realizing this link; empty `[]` if unmapped."
     )
@@ -102,7 +123,7 @@ class LogicalLink(OpenModel):
 
 
 class LogicalLayer(OpenModel):
-    """Business-term logical entities and their entity links."""
+    """Business-term logical entities and their certified entity link readings."""
 
     entities: list[LogicalEntity]
     links: list[LogicalLink]
@@ -117,11 +138,17 @@ class Accessor(OpenModel):
     properties: dict[str, JsonValue] | None = None
 
 
-class Descriptor(OpenModel):
-    display_name: str | None = None
-    description: str | None = None
-    synonyms: list[str] | None = None
-    tags: list[str] | None = None
+class DatasetGrain(OpenModel):
+    """A dataset's known row-key grain: required `columns` and optional/possibly-empty `description`."""
+
+    columns: list[str] = Field(
+        min_length=1,
+        description="Non-empty row-key column names in ascending column-position order.",
+    )
+    description: str | None = Field(
+        default=None,
+        description="Optional row-boundary description (may be omitted or empty string).",
+    )
 
 
 class Column(OpenModel):
@@ -129,23 +156,32 @@ class Column(OpenModel):
 
     id: str | None = Field(default=None, description="The column's snapshot-local ID (`C<n>`).")
     name: str = Field(min_length=1)
-    description: str | None = None
-    value_description: str | None = None
-    synonyms: list[str] | None = None
+    description: str | None = Field(
+        default=None,
+        description="Catalog column description including encodings, codes, and sentinel values.",
+    )
     note: str | None = None
 
 
 class EntityDefinition(OpenModel):
-    id: str | None = Field(default=None, description="The entity definition's snapshot-local ID (`D<n>`).")
+    """One physical realization of a logical entity on a dataset (Phase 1/2 shape)."""
+
+    id: str | None = Field(
+        default=None, description="The entity definition's snapshot-local ID (`D<n>`)."
+    )
     identity_id: str = Field(min_length=1)
-    dataset_columns: list[str] = Field(min_length=1)
+    dataset_columns: list[str] = Field(
+        min_length=1,
+        description="Column names realizing the entity in ascending column-position order.",
+    )
+    expression: str | None = Field(
+        default=None,
+        description="Optional free-text expression, role, or transformation context.",
+    )
     entity_universe: EntityUniverse | None = None
-    unique: bool | Literal["unknown"] | None = None
-    total: bool | Literal["unknown"] | None = None
-    conforms: bool | Literal["unknown"] | None = None
-    entity_expression: list[str] | None = None
-    description: str | None = None
-    effective_description: str | None = None
+    unique: StrictBool | Literal["unknown"] | None = None
+    total: StrictBool | Literal["unknown"] | None = None
+    conforms: StrictBool | Literal["unknown"] | None = None
     unknown_fields: list[str] | None = None
 
 
@@ -157,19 +193,52 @@ class DatasetUsage(OpenModel):
 
 
 class Dataset(OpenModel):
-    """One realizing dataset record with mandatory catalog grain (or explicit `"unknown"`)."""
+    """One realizing dataset record in Phase 1/2 shape with mandatory row-key grain (or `"unknown"`)."""
 
     node_id: str = Field(min_length=1)
     qualified_name: str = Field(min_length=1)
+    description: str | None = None
     accessor: Accessor
-    grain: dict[str, JsonValue] | Literal["unknown"] = Field(
-        description="Verbatim catalog grain object (`{description, components}`) or explicit `\"unknown\"`."
+    grain: DatasetGrain | Literal["unknown"] = Field(
+        description="Row-key grain (`{columns, description?}`) or explicit `\"unknown\"`."
     )
-    descriptor: Descriptor | None = None
     unknown_fields: list[str] | None = None
     columns: list[Column] | None = None
     entity_definitions: list[EntityDefinition] | None = None
     usage: DatasetUsage | None = None
+
+
+class PivotDefinitionRef(OpenModel):
+    """One endpoint entity definition of a stated pivot, hydrated in reading orientation."""
+
+    id: str = Field(pattern=_DEF_ID_PATTERN, description="Snapshot-local entity definition ID (`D<n>`).")
+    dataset_columns: list[str] = Field(
+        min_length=1,
+        description="Definition columns in ascending column-position order.",
+    )
+
+
+class PivotUsage(OpenModel):
+    """Optional commentary (including condition-handling explanation) for one cited stated pivot."""
+
+    note: str | None = None
+
+
+class PhysicalPivot(OpenModel):
+    """One stated pivot realization cited in reading orientation for a `logical.links` entry."""
+
+    entity_link_id: str = Field(
+        pattern=_LINK_ID_PATTERN, description="Snapshot-local entity link ID (`L<n>`) cited in `logical.links`."
+    )
+    reading: ReadingDirection = Field(
+        description="Reading direction matching the cited `logical.links` entry (`forward` or `reverse`)."
+    )
+    node_id: str = Field(
+        min_length=1, description="Dataset `node_id` in `physical.datasets` hosting this stated pivot."
+    )
+    from_definition: PivotDefinitionRef
+    to_definition: PivotDefinitionRef
+    usage: PivotUsage | None = None
 
 
 class EdgeUsage(OpenModel):
@@ -187,7 +256,7 @@ class DirectedEdge(OpenModel):
 
     edge_id: str = Field(
         min_length=1,
-        description="Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug when YAML-only).",
+        description="Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug offline when `from_definition_id` is absent).",
     )
     identity_id: str = Field(min_length=1)
     from_node_id: str = Field(min_length=1)
@@ -195,12 +264,18 @@ class DirectedEdge(OpenModel):
         default=None,
         description="Snapshot-local ID (`D<n>`) of the start definition (required in live graph sessions).",
     )
-    from_columns: list[str] = Field(min_length=1)
+    from_columns: list[str] = Field(
+        min_length=1,
+        description="Start definition columns in ascending column-position order.",
+    )
     to_node_id: str = Field(min_length=1)
     to_definition_id: str | None = Field(
         default=None, description="Optional snapshot-local ID (`D<n>`) of the end definition."
     )
-    to_columns: list[str] = Field(min_length=1)
+    to_columns: list[str] = Field(
+        min_length=1,
+        description="End definition columns in ascending column-position order.",
+    )
     multiplicity: Multiplicity
     match_existence: MatchExistence
     reverse_multiplicity: Multiplicity
@@ -212,10 +287,14 @@ class DirectedEdge(OpenModel):
 
 
 class PhysicalLayer(OpenModel):
-    """Pure catalog-grounded datasets (with mandatory grain) and concrete directed edges."""
+    """Pure catalog-grounded datasets (with mandatory grain), optional stated pivots, and directed edges."""
 
     datasets: list[Dataset]
     edges: list[DirectedEdge]
+    pivots: list[PhysicalPivot] = Field(
+        default_factory=list,
+        description="Optional stated pivot realizations hydrated in reading orientation.",
+    )
 
 
 class JoinProof(OpenModel):
@@ -251,7 +330,7 @@ class ParamBinding(OpenModel):
     meaning: str = Field(min_length=1, description="Business meaning of the runtime or unbound domain value.")
     gap_id: str | None = Field(
         default=None,
-        description="Top-level `gaps` key documenting a `domain_unknown` when exact catalog codes are absent.",
+        description="Top-level `gaps` key documenting a `domain_unknown` when column `description` lacks exact codes.",
     )
 
 
@@ -304,9 +383,45 @@ class TransformationLayer(OpenModel):
     )
 
 
+def _logical_link_ref_schema(schema: dict[str, Any]) -> None:
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        if "entity_link_id" in props:
+            props["entity_link_id"] = {
+                "description": props["entity_link_id"]["description"],
+                "pattern": _LINK_ID_PATTERN,
+                "title": "Entity Link Id",
+                "type": "string",
+            }
+        if "reading" in props:
+            props["reading"] = {
+                "description": props["reading"]["description"],
+                "enum": ["forward", "reverse"],
+                "title": "Reading",
+                "type": "string",
+            }
+    schema["oneOf"] = [
+        {"not": {"anyOf": [{"required": ["entity_link_id"]}, {"required": ["reading"]}]}},
+        {"required": ["entity_link_id", "reading"]},
+    ]
+
+
 class LogicalLinkReference(OpenModel):
+    """Reference to an entity pair (e.g. `missing_link`) or a specific `(entity_link_id, reading)` in a gap."""
+
+    model_config = ConfigDict(extra="allow", json_schema_extra=_logical_link_ref_schema)
+
     from_identity_id: str = Field(min_length=1)
     to_identity_id: str = Field(min_length=1)
+    entity_link_id: str | None = Field(
+        default=None,
+        pattern=_LINK_ID_PATTERN,
+        description="Optional snapshot-local entity link ID (`L<n>`); must be paired with `reading`.",
+    )
+    reading: ReadingDirection | None = Field(
+        default=None,
+        description="Optional reading direction (`forward` or `reverse`); must be paired with `entity_link_id`.",
+    )
 
 
 class EdgeReference(OpenModel):

@@ -38,14 +38,14 @@
       {
         "from_identity_id": "loan_identity",
         "to_identity_id": "account_identity",
-        "multiplicities": [
-          "many:1"
-        ],
-        "match_existences": [
-          "always"
-        ],
-        "common_dataset_count": 1,
-        "stated": null,
+        "entity_link_id": "L3",
+        "reading": "reverse",
+        "relation": "repays",
+        "reversed_relation": true,
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_match_existence": "optional",
+        "unknown_fields": [],
         "realizing_node_ids": [
           "sqlite:lending.loan"
         ]
@@ -53,14 +53,14 @@
       {
         "from_identity_id": "customer_identity",
         "to_identity_id": "region_identity",
-        "multiplicities": [
-          "many:1"
-        ],
-        "match_existences": [
-          "always"
-        ],
-        "common_dataset_count": 1,
-        "stated": null,
+        "entity_link_id": "L6",
+        "reading": "forward",
+        "relation": "resides in",
+        "reversed_relation": false,
+        "multiplicity": "many:1",
+        "match_existence": "always",
+        "reverse_match_existence": "optional",
+        "unknown_fields": [],
         "realizing_node_ids": [
           "sqlite:lending.customer"
         ]
@@ -82,32 +82,26 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "loan_id"
-              ],
-              "identity_id": "loan_identity",
-              "description": ""
-            }
+          "columns": [
+            "loan_id"
           ],
           "description": ""
         },
         "columns": [
           {
-            "id": "C14",
+            "id": "C12",
             "name": "loan_id",
             "description": "the id of the loan"
           },
           {
-            "id": "C12",
+            "id": "C13",
             "name": "account_id",
             "description": "the account that repays the loan"
           }
         ],
         "entity_definitions": [
           {
-            "id": "D9",
+            "id": "D8",
             "identity_id": "loan_identity",
             "dataset_columns": [
               "loan_id"
@@ -118,7 +112,7 @@
             "conforms": "unknown"
           },
           {
-            "id": "D8",
+            "id": "D9",
             "identity_id": "account_identity",
             "dataset_columns": [
               "account_id"
@@ -146,14 +140,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "account_id"
-              ],
-              "identity_id": "account_identity",
-              "description": ""
-            }
+          "columns": [
+            "account_id"
           ],
           "description": ""
         },
@@ -191,14 +179,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "customer_id"
-              ],
-              "identity_id": "customer_identity",
-              "description": ""
-            }
+          "columns": [
+            "customer_id"
           ],
           "description": ""
         },
@@ -255,14 +237,8 @@
           }
         },
         "grain": {
-          "components": [
-            {
-              "dataset_columns": [
-                "region_id"
-              ],
-              "identity_id": "region_identity",
-              "description": ""
-            }
+          "columns": [
+            "region_id"
           ],
           "description": ""
         },
@@ -295,10 +271,10 @@
     ],
     "edges": [
       {
-        "edge_id": "D1-D8",
+        "edge_id": "D1-D9",
         "identity_id": "account_identity",
         "from_node_id": "sqlite:lending.loan",
-        "from_definition_id": "D8",
+        "from_definition_id": "D9",
         "from_columns": [
           "account_id"
         ],
@@ -344,7 +320,7 @@
         "left": "l",
         "right": "a",
         "proof": "direct_edge",
-        "edge_id": "D1-D8"
+        "edge_id": "D1-D9"
       },
       {
         "cte": "customers_by_region",

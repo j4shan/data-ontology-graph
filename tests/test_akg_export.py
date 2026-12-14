@@ -39,7 +39,28 @@ def test_export_orients_each_directed_edge_from_its_start_endpoint() -> None:
     }
     text = export_markdown(payload)
     assert "### account.account_id → loan.account_id" in text
-    assert "- Each account row matches any number of loan rows; some match none." in text
+    assert "- Each account row matches any number of loan rows; a row may have no match." in text
+
+
+def test_export_renders_condition_labels_pivots_and_no_value_description_fallback() -> None:
+    payload = _payload("akg-single")
+    payload["logical"]["links"][0]["condition"] = "the loan is active"
+    payload["logical"]["links"][0]["from_label"] = "active loan"
+    payload["logical"]["links"][0]["to_label"] = "repayment account"
+    payload["physical"]["pivots"][0]["usage"] = {"note": "All rows in loan are active."}
+    payload["physical"]["datasets"][0]["columns"][0]["value_description"] = "legacy ignored"
+    text = export_markdown(payload)
+    assert "When: the loan is active" in text
+    assert "[from: active loan, to: repayment account]" in text
+    assert "### Stated pivots" in text
+    assert "All rows in loan are active." in text
+    assert "legacy ignored" not in text
+
+    # Pipes and newlines in descriptions/notes are escaped so Markdown tables stay well-formed.
+    payload["physical"]["datasets"][0]["columns"][0]["description"] = "A | B"
+    payload["physical"]["datasets"][0]["columns"][0]["note"] = "line 1\nline 2"
+    escaped = export_markdown(payload)
+    assert "| loan.loan_id | A \\| B | line 1 line 2 |" in escaped
 
 
 def test_export_disambiguates_colliding_aliases() -> None:
@@ -48,9 +69,23 @@ def test_export_disambiguates_colliding_aliases() -> None:
         "node_id": "sqlite:archive.region",
         "qualified_name": "archive.main.region",
         "accessor": {"kind": "sqlite", "endpoint": "/srv/archive.sqlite"},
+        "grain": "unknown",
     })
     text = export_markdown(payload)
-    assert "| lending.main.region |" in text and "| archive.main.region |" in text
+    assert "| lending.main.region | `sqlite:lending.region` |" in text
+    assert "| archive.main.region | `sqlite:archive.region` |" in text
+
+    # Identical qualified_name across two accessors disambiguates by node_id.
+    same_qname = _payload("akg-data-gap")
+    same_qname["physical"]["datasets"].append({
+        "node_id": "postgres:replica.region",
+        "qualified_name": "lending.main.region",
+        "accessor": {"kind": "postgres", "endpoint": "pg://replica"},
+        "grain": "unknown",
+    })
+    same_text = export_markdown(same_qname)
+    assert "| sqlite:lending.region | `sqlite:lending.region` |" in same_text
+    assert "| postgres:replica.region | `postgres:replica.region` |" in same_text
 
 
 def test_cli_export_refuses_a_document_with_errors(tmp_path: Path, capsys) -> None:

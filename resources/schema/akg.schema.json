@@ -66,6 +66,7 @@
             }
           ],
           "default": null,
+          "description": "Catalog column description including encodings, codes, and sentinel values.",
           "title": "Description"
         },
         "id": {
@@ -97,33 +98,6 @@
           ],
           "default": null,
           "title": "Note"
-        },
-        "synonyms": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Synonyms"
-        },
-        "value_description": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Value Description"
         }
       },
       "required": [
@@ -214,7 +188,7 @@
     },
     "Dataset": {
       "additionalProperties": true,
-      "description": "One realizing dataset record with mandatory catalog grain (or explicit `\"unknown\"`).",
+      "description": "One realizing dataset record in Phase 1/2 shape with mandatory row-key grain (or `\"unknown\"`).",
       "properties": {
         "accessor": {
           "$ref": "#/$defs/Accessor"
@@ -234,16 +208,17 @@
           "default": null,
           "title": "Columns"
         },
-        "descriptor": {
+        "description": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Descriptor"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "title": "Description"
         },
         "entity_definitions": {
           "anyOf": [
@@ -263,17 +238,14 @@
         "grain": {
           "anyOf": [
             {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
+              "$ref": "#/$defs/DatasetGrain"
             },
             {
               "const": "unknown",
               "type": "string"
             }
           ],
-          "description": "Verbatim catalog grain object (`{description, components}`) or explicit `\"unknown\"`.",
+          "description": "Row-key grain (`{columns, description?}`) or explicit `\"unknown\"`.",
           "title": "Grain"
         },
         "node_id": {
@@ -322,6 +294,39 @@
       "title": "Dataset",
       "type": "object"
     },
+    "DatasetGrain": {
+      "additionalProperties": true,
+      "description": "A dataset's known row-key grain: required `columns` and optional/possibly-empty `description`.",
+      "properties": {
+        "columns": {
+          "description": "Non-empty row-key column names in ascending column-position order.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional row-boundary description (may be omitted or empty string).",
+          "title": "Description"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "title": "DatasetGrain",
+      "type": "object"
+    },
     "DatasetUsage": {
       "additionalProperties": true,
       "description": "Catalog-level role reasoning about one dataset.",
@@ -361,67 +366,6 @@
       "title": "DatasetUsage",
       "type": "object"
     },
-    "Descriptor": {
-      "additionalProperties": true,
-      "properties": {
-        "description": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Description"
-        },
-        "display_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Display Name"
-        },
-        "synonyms": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Synonyms"
-        },
-        "tags": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tags"
-        }
-      },
-      "title": "Descriptor",
-      "type": "object"
-    },
     "DirectedEdge": {
       "additionalProperties": true,
       "description": "One concrete directed relationship between two entity definitions of the same logical entity.",
@@ -442,12 +386,13 @@
           "title": "Annotation"
         },
         "edge_id": {
-          "description": "Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug when YAML-only).",
+          "description": "Canonical relationship ID (`D<i>-D<j>` in live graph sessions; local slug offline when `from_definition_id` is absent).",
           "minLength": 1,
           "title": "Edge Id",
           "type": "string"
         },
         "from_columns": {
+          "description": "Start definition columns in ascending column-position order.",
           "items": {
             "type": "string"
           },
@@ -503,6 +448,7 @@
           "$ref": "#/$defs/Multiplicity"
         },
         "to_columns": {
+          "description": "End definition columns in ascending column-position order.",
           "items": {
             "type": "string"
           },
@@ -630,6 +576,7 @@
     },
     "EntityDefinition": {
       "additionalProperties": true,
+      "description": "One physical realization of a logical entity on a dataset (Phase 1/2 shape).",
       "properties": {
         "conforms": {
           "anyOf": [
@@ -648,51 +595,13 @@
           "title": "Conforms"
         },
         "dataset_columns": {
+          "description": "Column names realizing the entity in ascending column-position order.",
           "items": {
             "type": "string"
           },
           "minItems": 1,
           "title": "Dataset Columns",
           "type": "array"
-        },
-        "description": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Description"
-        },
-        "effective_description": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Effective Description"
-        },
-        "entity_expression": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Entity Expression"
         },
         "entity_universe": {
           "anyOf": [
@@ -704,6 +613,19 @@
             }
           ],
           "default": null
+        },
+        "expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional free-text expression, role, or transformation context.",
+          "title": "Expression"
         },
         "id": {
           "anyOf": [
@@ -1132,7 +1054,7 @@
     },
     "LogicalLayer": {
       "additionalProperties": true,
-      "description": "Business-term logical entities and their entity links.",
+      "description": "Business-term logical entities and their certified entity link readings.",
       "properties": {
         "entities": {
           "items": {
@@ -1158,55 +1080,59 @@
     },
     "LogicalLink": {
       "additionalProperties": true,
-      "description": "One directed business-layer link between two logical entities.",
+      "description": "One certified business-layer entity link reading cited by `(entity_link_id, reading)`.",
       "properties": {
-        "common_dataset_count": {
+        "condition": {
           "anyOf": [
             {
-              "minimum": 0,
-              "type": "integer"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "title": "Common Dataset Count"
+          "description": "Optional business-term condition under which the link's claims hold.",
+          "title": "Condition"
+        },
+        "entity_link_id": {
+          "description": "Snapshot-local entity link ID (`L<n>`).",
+          "pattern": "^L[1-9][0-9]{0,17}$",
+          "title": "Entity Link Id",
+          "type": "string"
         },
         "from_identity_id": {
           "minLength": 1,
           "title": "From Identity Id",
           "type": "string"
         },
-        "match_existences": {
+        "from_label": {
           "anyOf": [
             {
-              "items": {
-                "$ref": "#/$defs/MatchExistence"
-              },
-              "type": "array"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "title": "Match Existences"
+          "description": "Reading-oriented role label for `from_identity_id` (required on self pairs).",
+          "title": "From Label"
         },
-        "multiplicities": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/Multiplicity"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
+        "match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "multiplicity": {
+          "$ref": "#/$defs/Multiplicity"
+        },
+        "reading": {
+          "description": "Reading direction of the cited entity link (`forward` or `reverse`).",
+          "enum": [
+            "forward",
+            "reverse"
           ],
-          "default": null,
-          "title": "Multiplicities"
+          "title": "Reading",
+          "type": "string"
         },
         "realizing_node_ids": {
           "description": "Selected `physical.datasets` node IDs realizing this link; empty `[]` if unmapped.",
@@ -1216,21 +1142,52 @@
           "title": "Realizing Node Ids",
           "type": "array"
         },
-        "stated": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StatedLinkClaims"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "relation": {
+          "description": "Stated verb phrase of the link.",
+          "minLength": 1,
+          "title": "Relation",
+          "type": "string"
+        },
+        "reverse_match_existence": {
+          "$ref": "#/$defs/MatchExistence"
+        },
+        "reversed_relation": {
+          "description": "True when this reading travels from object to subject of `relation`.",
+          "title": "Reversed Relation",
+          "type": "boolean"
         },
         "to_identity_id": {
           "minLength": 1,
           "title": "To Identity Id",
           "type": "string"
+        },
+        "to_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reading-oriented role label for `to_identity_id` (required on self pairs).",
+          "title": "To Label"
+        },
+        "unknown_fields": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unknown Fields"
         },
         "usage": {
           "anyOf": [
@@ -1247,6 +1204,13 @@
       "required": [
         "from_identity_id",
         "to_identity_id",
+        "entity_link_id",
+        "reading",
+        "relation",
+        "reversed_relation",
+        "multiplicity",
+        "match_existence",
+        "reverse_match_existence",
         "realizing_node_ids"
       ],
       "title": "LogicalLink",
@@ -1254,10 +1218,50 @@
     },
     "LogicalLinkReference": {
       "additionalProperties": true,
+      "description": "Reference to an entity pair (e.g. `missing_link`) or a specific `(entity_link_id, reading)` in a gap.",
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "entity_link_id"
+                ]
+              },
+              {
+                "required": [
+                  "reading"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "entity_link_id",
+            "reading"
+          ]
+        }
+      ],
       "properties": {
+        "entity_link_id": {
+          "description": "Optional snapshot-local entity link ID (`L<n>`); must be paired with `reading`.",
+          "pattern": "^L[1-9][0-9]{0,17}$",
+          "title": "Entity Link Id",
+          "type": "string"
+        },
         "from_identity_id": {
           "minLength": 1,
           "title": "From Identity Id",
+          "type": "string"
+        },
+        "reading": {
+          "description": "Optional reading direction (`forward` or `reverse`); must be paired with `entity_link_id`.",
+          "enum": [
+            "forward",
+            "reverse"
+          ],
+          "title": "Reading",
           "type": "string"
         },
         "to_identity_id": {
@@ -1275,7 +1279,7 @@
     },
     "LogicalLinkUsage": {
       "additionalProperties": true,
-      "description": "Business-level reasoning about one logical entity link.",
+      "description": "Business-level reasoning (and optional condition-handling note) for one logical entity link.",
       "properties": {
         "note": {
           "anyOf": [
@@ -1327,7 +1331,7 @@
             }
           ],
           "default": null,
-          "description": "Top-level `gaps` key documenting a `domain_unknown` when exact catalog codes are absent.",
+          "description": "Top-level `gaps` key documenting a `domain_unknown` when column `description` lacks exact codes.",
           "title": "Gap Id"
         },
         "meaning": {
@@ -1352,7 +1356,7 @@
     },
     "PhysicalLayer": {
       "additionalProperties": true,
-      "description": "Pure catalog-grounded datasets (with mandatory grain) and concrete directed edges.",
+      "description": "Pure catalog-grounded datasets (with mandatory grain), optional stated pivots, and directed edges.",
       "properties": {
         "datasets": {
           "items": {
@@ -1367,6 +1371,14 @@
           },
           "title": "Edges",
           "type": "array"
+        },
+        "pivots": {
+          "description": "Optional stated pivot realizations hydrated in reading orientation.",
+          "items": {
+            "$ref": "#/$defs/PhysicalPivot"
+          },
+          "title": "Pivots",
+          "type": "array"
         }
       },
       "required": [
@@ -1374,6 +1386,106 @@
         "edges"
       ],
       "title": "PhysicalLayer",
+      "type": "object"
+    },
+    "PhysicalPivot": {
+      "additionalProperties": true,
+      "description": "One stated pivot realization cited in reading orientation for a `logical.links` entry.",
+      "properties": {
+        "entity_link_id": {
+          "description": "Snapshot-local entity link ID (`L<n>`) cited in `logical.links`.",
+          "pattern": "^L[1-9][0-9]{0,17}$",
+          "title": "Entity Link Id",
+          "type": "string"
+        },
+        "from_definition": {
+          "$ref": "#/$defs/PivotDefinitionRef"
+        },
+        "node_id": {
+          "description": "Dataset `node_id` in `physical.datasets` hosting this stated pivot.",
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "reading": {
+          "description": "Reading direction matching the cited `logical.links` entry (`forward` or `reverse`).",
+          "enum": [
+            "forward",
+            "reverse"
+          ],
+          "title": "Reading",
+          "type": "string"
+        },
+        "to_definition": {
+          "$ref": "#/$defs/PivotDefinitionRef"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PivotUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "entity_link_id",
+        "reading",
+        "node_id",
+        "from_definition",
+        "to_definition"
+      ],
+      "title": "PhysicalPivot",
+      "type": "object"
+    },
+    "PivotDefinitionRef": {
+      "additionalProperties": true,
+      "description": "One endpoint entity definition of a stated pivot, hydrated in reading orientation.",
+      "properties": {
+        "dataset_columns": {
+          "description": "Definition columns in ascending column-position order.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Dataset Columns",
+          "type": "array"
+        },
+        "id": {
+          "description": "Snapshot-local entity definition ID (`D<n>`).",
+          "pattern": "^D[1-9][0-9]{0,17}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "dataset_columns"
+      ],
+      "title": "PivotDefinitionRef",
+      "type": "object"
+    },
+    "PivotUsage": {
+      "additionalProperties": true,
+      "description": "Optional commentary (including condition-handling explanation) for one cited stated pivot.",
+      "properties": {
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "PivotUsage",
       "type": "object"
     },
     "Snapshot": {
@@ -1397,59 +1509,6 @@
         "version"
       ],
       "title": "Snapshot",
-      "type": "object"
-    },
-    "StatedLinkClaims": {
-      "additionalProperties": true,
-      "description": "Stated cross-entity relationship (`X<n>`) read in the link's direction of travel.",
-      "properties": {
-        "descriptions": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Descriptions",
-          "type": "array"
-        },
-        "id": {
-          "description": "Snapshot-local cross-entity relationship ID (`X<n>`).",
-          "minLength": 1,
-          "title": "Id",
-          "type": "string"
-        },
-        "match_existence": {
-          "$ref": "#/$defs/MatchExistence"
-        },
-        "multiplicity": {
-          "$ref": "#/$defs/Multiplicity"
-        },
-        "reverse_match_existence": {
-          "$ref": "#/$defs/MatchExistence"
-        },
-        "unknown_fields": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Unknown Fields"
-        }
-      },
-      "required": [
-        "id",
-        "descriptions",
-        "multiplicity",
-        "match_existence",
-        "reverse_match_existence"
-      ],
-      "title": "StatedLinkClaims",
       "type": "object"
     },
     "TransformationLayer": {
